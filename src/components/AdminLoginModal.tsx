@@ -54,13 +54,27 @@ export function AdminLoginModal({
     setCheckingStatus(true);
 
     fetch('/api/admin/status', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { needsSetup?: boolean } | null) => {
-        if (active && data) {
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) return null;
+        return (await res.json()) as { needsSetup?: boolean };
+      })
+      .then((data) => {
+        if (!active) return;
+        if (data) {
           setNeedsSetup(Boolean(data.needsSetup));
+        } else {
+          setErrorMessage(
+            'Admin API endpoint (/api/admin/status) did not respond. Redeploy with api/index.ts & vercel.json enabled.'
+          );
         }
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (active) {
+          setErrorMessage('Could not reach Admin API server. Please check your connection.');
+        }
+      })
       .finally(() => {
         if (active) setCheckingStatus(false);
       });
@@ -105,18 +119,26 @@ export function AdminLoginModal({
         body: JSON.stringify({ adminKey: trimmedKey }),
       });
 
-      const payload = (await response.json().catch(() => ({}))) as {
-        token?: string;
-        session?: AdminSession;
-        error?: string;
-        needsSetup?: boolean;
-      };
+      const contentType = response.headers.get('content-type') || '';
+      const isJson = contentType.includes('application/json');
+      const payload = isJson
+        ? ((await response.json().catch(() => ({}))) as {
+            token?: string;
+            session?: AdminSession;
+            error?: string;
+            needsSetup?: boolean;
+          })
+        : {};
 
       if (!response.ok || !payload.token || !payload.session) {
         if (payload.needsSetup) {
           setNeedsSetup(true);
         }
-        const msg = payload.error || 'Incorrect Admin Key. Please try again.';
+        const msg =
+          payload.error ||
+          (!isJson || response.status === 404 || response.status === 405
+            ? `Admin API route not available on this host (HTTP ${response.status}). Ensure api/index.ts and vercel.json are deployed.`
+            : 'Incorrect Admin Key. Please try again.');
         setErrorMessage(msg);
         onNotify('error', 'Admin login failed', msg);
         return;
@@ -157,14 +179,22 @@ export function AdminLoginModal({
         }),
       });
 
-      const payload = (await response.json().catch(() => ({}))) as {
-        token?: string;
-        session?: AdminSession;
-        error?: string;
-      };
+      const contentType = response.headers.get('content-type') || '';
+      const isJson = contentType.includes('application/json');
+      const payload = isJson
+        ? ((await response.json().catch(() => ({}))) as {
+            token?: string;
+            session?: AdminSession;
+            error?: string;
+          })
+        : {};
 
       if (!response.ok || !payload.token || !payload.session) {
-        const msg = payload.error || 'Invalid Sub-Admin username or password.';
+        const msg =
+          payload.error ||
+          (!isJson || response.status === 404 || response.status === 405
+            ? `Admin API route not available on this host (HTTP ${response.status}). Ensure api/index.ts and vercel.json are deployed.`
+            : 'Invalid Sub-Admin username or password.');
         setErrorMessage(msg);
         onNotify('error', 'Sub-Admin login failed', msg);
         return;

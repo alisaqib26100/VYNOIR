@@ -105,7 +105,6 @@ export function AdminAdsPanel({ adConfig, onSaveAdConfig }: AdminAdsPanelProps) 
         adsenseClientId: detectedClient,
       };
       await onSaveAdConfig(normalized);
-      await fetch('/api/ads-cache-bust', { method: 'POST' }).catch(() => undefined);
       await checkVerificationStatus();
     } finally {
       setSaving(false);
@@ -217,12 +216,12 @@ export function AdminAdsPanel({ adConfig, onSaveAdConfig }: AdminAdsPanelProps) 
               ) : (
                 <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
               )}
-              <span className="font-medium text-[#F5F1E8]">Cloud Sync</span>
+              <span className="font-medium text-[#F5F1E8]">Server Sync</span>
             </div>
             <p className="mt-1 text-[#9D968B]">
               {serverStatus?.cloudDocExists
-                ? 'Saved in Firestore for all visitors'
-                : 'Not saved to cloud yet — click Save below'}
+                ? 'Saved on live server for all visitors'
+                : 'Not saved yet — click Save below'}
             </p>
           </div>
 
@@ -279,7 +278,7 @@ export function AdminAdsPanel({ adConfig, onSaveAdConfig }: AdminAdsPanelProps) 
           <div className="mt-3.5 border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-amber-200">
             <strong>Important for Google AdSense Verification:</strong> Google AdSense requires a
             publicly accessible domain (your deployed public URL or custom domain like{' '}
-            <code className="text-[#F5F1E8]">vynoirperfume.pk</code>). Private AI Studio{' '}
+            <code className="text-[#F5F1E8]">vynoir.store</code>). Private AI Studio{' '}
             <code>ais-dev-*</code> preview URLs require login so Google’s crawler cannot reach them
             — use your public deployed/custom domain in AdSense after saving your script here.
           </div>
@@ -504,7 +503,7 @@ export function AdminAdsPanel({ adConfig, onSaveAdConfig }: AdminAdsPanelProps) 
           className="inline-flex min-h-[44px] items-center gap-2 bg-[#C9A45C] px-7 py-2.5 text-xs font-semibold tracking-wider text-[#060607] transition-colors hover:bg-[#E2C587] disabled:opacity-60 cursor-pointer"
         >
           <Check className="h-4 w-4" />
-          <span>{saving ? 'Saving to Cloud...' : 'Save & Deploy Ad Codes to Cloud'}</span>
+          <span>{saving ? 'Saving...' : 'Save & Deploy Ad Codes'}</span>
         </button>
       </div>
     </form>

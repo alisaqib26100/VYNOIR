@@ -28,7 +28,7 @@ export function Footer({ settings, adminSession, onOpenAdmin, onOpenLegal }: Foo
 
   return (
     <footer id="contact" className="border-t border-[#1D1B17] bg-[#050506] text-[#CFC8BC]">
-      <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-7xl px-4 pt-16 pb-28 sm:px-6 sm:pb-24 lg:px-8">
         <div className="grid grid-cols-1 gap-12 md:grid-cols-12">
           {/* Brand Summary */}
           <div className="md:col-span-5">

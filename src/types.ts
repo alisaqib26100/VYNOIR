@@ -19,17 +19,16 @@ export interface CartItem {
 
 export interface SubAdmin {
   id: string;
-  email: string;
+  username: string;
   label: string;
-  addedBy?: string;
   createdAt: string;
 }
 
 export interface AdminSession {
   role: 'main' | 'sub';
   username: string;
-  email: string;
-  uid: string;
+  label?: string;
+  subAdminId?: string;
   loggedInAt: string;
 }
 

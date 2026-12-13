@@ -2,6 +2,9 @@ import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import {
   Check,
   Cloud,
+  Copy,
+  Eye,
+  EyeOff,
   Image as ImageIcon,
   KeyRound,
   LogOut,
@@ -19,10 +22,10 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { formatPKR, VYNOIR_BOTTLE_PATH, VYNOIR_LOGO_PATH } from '../data/defaults';
-import { MAIN_ADMIN_EMAIL } from '../firebase';
 import { AdConfig, AdminSession, Product, StoreSettings, SubAdmin } from '../types';
 import { AdminAdsPanel } from './AdminAdsPanel';
 import { ProductImage } from './ProductImage';
+import { WhatsAppIcon } from './WhatsAppIcon';
 
 interface AdminDashboardProps {
   isOpen: boolean;
@@ -37,10 +40,11 @@ interface AdminDashboardProps {
   onUpdateProduct: (product: Product) => Promise<void> | void;
   onSetAllProductsPrice: (price: number) => Promise<void> | void;
   onDeleteProduct: (productId: string) => Promise<void> | void;
-  onCreateSubAdmin: (email: string, label: string) => Promise<void> | void;
+  onCreateSubAdmin: (username: string, password: string, label: string) => Promise<void> | void;
   onDeleteSubAdmin: (subAdminId: string) => Promise<void> | void;
   onUpdateSettings: (settings: StoreSettings) => Promise<void> | void;
   onUpdateAdConfig: (adConfig: AdConfig) => Promise<void> | void;
+  onChangeAdminKey: (currentKey: string, newKey: string) => Promise<boolean>;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -66,6 +70,7 @@ export function AdminDashboard({
   onDeleteSubAdmin,
   onUpdateSettings,
   onUpdateAdConfig,
+  onChangeAdminKey,
   onNotify,
 }: AdminDashboardProps) {
   const isMainAdmin = session?.role === 'main';
@@ -104,10 +109,18 @@ export function AdminDashboard({
   const [cityInput, setCityInput] = useState(settings.city);
   const [savingSettings, setSavingSettings] = useState(false);
 
-  // Sub-Admin Creation State (Authorized Google Email)
-  const [newSubEmail, setNewSubEmail] = useState('');
+  // Sub-Admin Creation State (Username & Password — works from any device)
+  const [newSubUsername, setNewSubUsername] = useState('');
+  const [newSubPassword, setNewSubPassword] = useState('');
+  const [showNewSubPassword, setShowNewSubPassword] = useState(false);
   const [newSubLabel, setNewSubLabel] = useState('');
   const [creatingSubAdmin, setCreatingSubAdmin] = useState(false);
+
+  // Change Main Admin Key State
+  const [currentAdminKeyInput, setCurrentAdminKeyInput] = useState('');
+  const [newAdminKeyInput, setNewAdminKeyInput] = useState('');
+  const [confirmNewAdminKeyInput, setConfirmNewAdminKeyInput] = useState('');
+  const [changingAdminKey, setChangingAdminKey] = useState(false);
 
   useEffect(() => {
     if (!isMainAdmin && activeTab !== 'products') {
@@ -287,31 +300,66 @@ export function AdminDashboard({
   const handleCreateSubAdminSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!isMainAdmin) {
-      onNotify('error', 'Permission denied', 'Only the Main Admin can manage sub-admins.');
+      onNotify('error', 'Permission denied', 'Only the Main Admin can create sub-admins.');
       return;
     }
-    const cleanEmail = newSubEmail.trim().toLowerCase();
-    const cleanLabel = newSubLabel.trim() || cleanEmail.split('@')[0];
-    if (!cleanEmail.includes('@') || !cleanEmail.includes('.')) {
-      onNotify('error', 'Valid Google email required', 'Enter the sub-admin’s Google email address.');
+    const cleanUsername = newSubUsername.trim().toLowerCase();
+    const cleanLabel = newSubLabel.trim() || cleanUsername;
+    if (!/^[a-z0-9._-]{3,40}$/.test(cleanUsername)) {
+      onNotify(
+        'error',
+        'Invalid username',
+        'Use 3–40 letters, numbers, dots, underscores, or hyphens (no spaces).'
+      );
       return;
     }
-    if (cleanEmail === MAIN_ADMIN_EMAIL) {
-      onNotify('error', 'Main Admin email', 'This email already has full Main Admin access.');
+    if (newSubPassword.length < 4 || newSubPassword.length > 100) {
+      onNotify('error', 'Password too short', 'Password must be at least 4 characters long.');
       return;
     }
-    if (subAdmins.some((s) => s.email.toLowerCase() === cleanEmail)) {
-      onNotify('error', 'Already added', 'This email is already registered as a sub-admin.');
+    if (subAdmins.some((s) => s.username.toLowerCase() === cleanUsername)) {
+      onNotify('error', 'Username taken', `"${cleanUsername}" is already used by another sub-admin.`);
       return;
     }
 
     setCreatingSubAdmin(true);
     try {
-      await onCreateSubAdmin(cleanEmail, cleanLabel);
-      setNewSubEmail('');
+      await onCreateSubAdmin(cleanUsername, newSubPassword, cleanLabel);
+      setNewSubUsername('');
+      setNewSubPassword('');
       setNewSubLabel('');
+      setShowNewSubPassword(false);
     } finally {
       setCreatingSubAdmin(false);
+    }
+  };
+
+  const handleChangeAdminKeySubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isMainAdmin) return;
+    if (!currentAdminKeyInput.trim()) {
+      onNotify('error', 'Current key required', 'Enter your current Main Admin Key.');
+      return;
+    }
+    if (newAdminKeyInput.trim().length < 4) {
+      onNotify('error', 'New key too short', 'New Admin Key must be at least 4 characters.');
+      return;
+    }
+    if (newAdminKeyInput.trim() !== confirmNewAdminKeyInput.trim()) {
+      onNotify('error', 'Keys do not match', 'Confirm your new Admin Key in both fields.');
+      return;
+    }
+
+    setChangingAdminKey(true);
+    try {
+      const ok = await onChangeAdminKey(currentAdminKeyInput.trim(), newAdminKeyInput.trim());
+      if (ok) {
+        setCurrentAdminKeyInput('');
+        setNewAdminKeyInput('');
+        setConfirmNewAdminKeyInput('');
+      }
+    } finally {
+      setChangingAdminKey(false);
     }
   };
 
@@ -398,8 +446,8 @@ export function AdminDashboard({
                   </h2>
                   <p className="text-xs text-[#9D968B]">
                     {isMainAdmin
-                      ? `Main Administrator (${session.email}) · Live Global Sync`
-                      : `Sub-Admin (${session.email}) · Product Catalog Only`}
+                      ? `Main Administrator · Admin Key Protected · Live Global Sync`
+                      : `Sub-Admin (${session.label || session.username} · @${session.username}) · Product Catalog Only`}
                   </p>
                 </div>
               </div>
@@ -873,28 +921,57 @@ export function AdminDashboard({
                       className="border border-[#1E1C17] bg-[#0D0D10] p-6"
                     >
                       <h3 className="font-serif text-2xl font-medium text-[#F5F1E8]">
-                        Authorize Sub-Admin
+                        Create Sub-Admin Login
                       </h3>
                       <p className="mt-1 text-xs leading-relaxed text-[#9D968B]">
-                        Add a team member’s Google email. Once authorized, they can sign in with
-                        Google to add, edit, or delete catalog perfumes — but Firestore rules block
-                        them from changing Ads, WhatsApp, UBL Bank Account, or Admin accounts.
+                        Set any username and password for your team member. They can sign in from
+                        any phone or laptop — no Google account required — to add, edit, or delete
+                        perfumes. Only Main Admin can edit Ads, WhatsApp, UBL Bank, or Sub-Admins.
                       </p>
 
                       <div className="mt-5 space-y-4">
                         <div>
                           <label className="block text-xs font-medium text-[#CFC8BC]">
-                            Sub-Admin Google Email *
+                            Sub-Admin Username *
                           </label>
                           <input
-                            type="email"
+                            type="text"
                             required
-                            maxLength={120}
-                            value={newSubEmail}
-                            onChange={(e) => setNewSubEmail(e.target.value)}
-                            placeholder="team.member@gmail.com"
+                            maxLength={40}
+                            value={newSubUsername}
+                            onChange={(e) => setNewSubUsername(e.target.value)}
+                            placeholder="e.g. lahore_manager"
                             className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
                           />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[#CFC8BC]">
+                            Password *
+                          </label>
+                          <div className="relative mt-1.5">
+                            <input
+                              type={showNewSubPassword ? 'text' : 'password'}
+                              required
+                              minLength={4}
+                              maxLength={100}
+                              value={newSubPassword}
+                              onChange={(e) => setNewSubPassword(e.target.value)}
+                              placeholder="Choose a password (min 4 chars)"
+                              className="w-full border border-[#26231D] bg-[#08080A] py-2.5 pr-11 pl-3.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowNewSubPassword((prev) => !prev)}
+                              aria-label={showNewSubPassword ? 'Hide password' : 'Show password'}
+                              className="absolute top-1/2 right-2.5 -translate-y-1/2 p-1 text-[#9D968B] hover:text-[#F5F1E8] cursor-pointer"
+                            >
+                              {showNewSubPassword ? (
+                                <EyeOff className="h-4 w-4" />
+                              ) : (
+                                <Eye className="h-4 w-4" />
+                              )}
+                            </button>
+                          </div>
                         </div>
                         <div>
                           <label className="block text-xs font-medium text-[#CFC8BC]">
@@ -917,7 +994,7 @@ export function AdminDashboard({
                           className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 bg-[#C9A45C] px-5 py-2.5 text-xs font-semibold tracking-wider text-[#060607] transition-colors hover:bg-[#E2C587] disabled:opacity-60 cursor-pointer"
                         >
                           <Plus className="h-4 w-4" />
-                          <span>{creatingSubAdmin ? 'Adding...' : 'Authorize Sub-Admin'}</span>
+                          <span>{creatingSubAdmin ? 'Creating...' : 'Create Sub-Admin Account'}</span>
                         </button>
                       </div>
                     </form>
@@ -938,7 +1015,7 @@ export function AdminDashboard({
                               Main Administrator
                             </p>
                             <p className="mt-0.5 text-xs text-[#9D968B]">
-                              {MAIN_ADMIN_EMAIL} · Root Owner (Protected)
+                              Main Admin Key · Full Store, Ads &amp; Account Control
                             </p>
                           </div>
                           <span className="text-xs text-[#9D968B]">Protected</span>
@@ -946,36 +1023,83 @@ export function AdminDashboard({
 
                         {subAdmins.length === 0 ? (
                           <div className="px-6 py-10 text-center">
-                            <p className="text-sm text-[#CFC8BC]">No sub-admins authorized yet.</p>
+                            <p className="text-sm text-[#CFC8BC]">No sub-admins created yet.</p>
                             <p className="mt-1 text-xs text-[#7D776D]">
-                              Add a team member’s Google email on the left to delegate product
-                              catalog updates.
+                              Create a username and password on the left so your team can log in
+                              from any phone or laptop.
                             </p>
                           </div>
                         ) : (
-                          subAdmins.map((sa) => (
-                            <div
-                              key={sa.id}
-                              className="flex flex-wrap items-center justify-between gap-4 px-6 py-4"
-                            >
-                              <div className="min-w-0">
-                                <p className="text-sm font-medium text-[#F5F1E8]">{sa.label}</p>
-                                <p className="mt-0.5 text-xs text-[#CFC8BC]">{sa.email}</p>
-                                <p className="mt-0.5 text-[11px] text-[#7D776D]">
-                                  Added {new Date(sa.createdAt).toLocaleDateString('en-PK')}
-                                </p>
-                              </div>
+                          subAdmins.map((sa) => {
+                            const origin =
+                              typeof window !== 'undefined'
+                                ? window.location.origin
+                                : 'https://vynoir.store';
+                            const subLoginUrl = `${origin}/admin?mode=sub`;
+                            const inviteText = `Assalam-o-Alaikum ${sa.label}! Your VYNOIR Perfume Sub-Admin login is ready.\n\nOpen this link on any phone or laptop:\n${subLoginUrl}\n\nUsername: ${sa.username}\n(Use the password shared with you — no Google account needed.)`;
+                            const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(
+                              inviteText
+                            )}`;
 
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteSubAdmin(sa)}
-                                className="inline-flex min-h-[36px] items-center gap-1.5 border border-[#2A261F] px-3 py-1.5 text-xs text-[#9D968B] transition-colors hover:border-rose-500/50 hover:text-rose-400 cursor-pointer"
+                            return (
+                              <div
+                                key={sa.id}
+                                className="flex flex-wrap items-center justify-between gap-4 px-6 py-4"
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                <span>Revoke</span>
-                              </button>
-                            </div>
-                          ))
+                                <div className="min-w-0">
+                                  <p className="text-sm font-medium text-[#F5F1E8]">{sa.label}</p>
+                                  <p className="mt-0.5 font-mono text-xs text-[#E2C587]">
+                                    @{sa.username}
+                                  </p>
+                                  <p className="mt-0.5 text-[11px] text-[#7D776D]">
+                                    Any Device Login · Password Protected · Added{' '}
+                                    {new Date(sa.createdAt).toLocaleDateString('en-PK')}
+                                  </p>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        await navigator.clipboard.writeText(subLoginUrl);
+                                        onNotify(
+                                          'success',
+                                          'Sub-Admin login link copied',
+                                          `Send to @${sa.username} to log in from any device.`
+                                        );
+                                      } catch {
+                                        onNotify('info', 'Sub-Admin Login Link', subLoginUrl);
+                                      }
+                                    }}
+                                    className="inline-flex min-h-[36px] items-center gap-1.5 border border-[#C9A45C]/45 bg-[#C9A45C]/10 px-3 py-1.5 text-xs text-[#E2C587] transition-colors hover:bg-[#C9A45C] hover:text-[#060607] cursor-pointer"
+                                  >
+                                    <Copy className="h-3.5 w-3.5" />
+                                    <span>Copy Login Link</span>
+                                  </button>
+
+                                  <a
+                                    href={whatsappShareUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex min-h-[36px] items-center gap-1.5 border border-[#25D366]/45 bg-[#25D366]/10 px-3 py-1.5 text-xs text-[#6EE7A0] transition-colors hover:bg-[#25D366]/20"
+                                  >
+                                    <WhatsAppIcon className="h-3.5 w-3.5" />
+                                    <span>Send Invite</span>
+                                  </a>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteSubAdmin(sa)}
+                                    className="inline-flex min-h-[36px] items-center gap-1.5 border border-[#2A261F] px-3 py-1.5 text-xs text-[#9D968B] transition-colors hover:border-rose-500/50 hover:text-rose-400 cursor-pointer"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    <span>Revoke</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })
                         )}
                       </div>
                     </div>
@@ -983,20 +1107,21 @@ export function AdminDashboard({
                 </div>
               )}
 
-              {/* TAB 4: WHATSAPP, BANK & SOCIAL SETTINGS (MAIN ADMIN ONLY) */}
+              {/* TAB 4: WHATSAPP, BANK, SOCIAL & ADMIN KEY SETTINGS (MAIN ADMIN ONLY) */}
               {activeTab === 'security' && isMainAdmin && (
-                <form
-                  onSubmit={handleSaveStoreSettings}
-                  className="mx-auto max-w-2xl border border-[#1E1C17] bg-[#0D0D10] p-6"
-                >
-                  <h3 className="font-serif text-2xl font-medium text-[#F5F1E8]">
-                    WhatsApp, Bank Account &amp; Social Settings
-                  </h3>
-                  <p className="mt-1 text-xs leading-relaxed text-[#9D968B]">
-                    Synced in Firebase Cloud so every visitor sees your live WhatsApp number, UBL
-                    bank account, and social links immediately. Sub-Admins cannot access or edit
-                    these fields.
-                  </p>
+                <>
+                  <form
+                    onSubmit={handleSaveStoreSettings}
+                    className="mx-auto max-w-2xl border border-[#1E1C17] bg-[#0D0D10] p-6"
+                  >
+                    <h3 className="font-serif text-2xl font-medium text-[#F5F1E8]">
+                      WhatsApp, Bank Account &amp; Social Settings
+                    </h3>
+                    <p className="mt-1 text-xs leading-relaxed text-[#9D968B]">
+                      Synced live on the server so every visitor sees your updated WhatsApp number,
+                      UBL bank account, and social links immediately. Sub-Admins cannot edit these
+                      fields.
+                    </p>
 
                   <div className="mt-5 space-y-4">
                     <div>
@@ -1113,7 +1238,7 @@ export function AdminDashboard({
                           maxLength={120}
                           value={emailInput}
                           onChange={(e) => setEmailInput(e.target.value)}
-                          placeholder="concierge@vynoirperfume.pk"
+                          placeholder="concierge@vynoir.store"
                           className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
                         />
                       </div>
@@ -1138,10 +1263,75 @@ export function AdminDashboard({
                       disabled={savingSettings}
                       className="min-h-[44px] w-full bg-[#C9A45C] px-5 py-2.5 text-xs font-semibold tracking-wider text-[#060607] transition-colors hover:bg-[#E2C587] disabled:opacity-60 cursor-pointer"
                     >
-                      {savingSettings ? 'Saving to Cloud...' : 'Save All Account & Social Details'}
+                      {savingSettings ? 'Saving...' : 'Save All Account & Social Details'}
                     </button>
                   </div>
                 </form>
+                <form
+                  onSubmit={handleChangeAdminKeySubmit}
+                  className="mx-auto mt-6 max-w-2xl border border-[#1E1C17] bg-[#0D0D10] p-6"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <KeyRound className="h-4 w-4 text-[#C9A45C]" />
+                    <h3 className="font-serif text-xl font-medium text-[#F5F1E8]">
+                      Change Main Admin Key
+                    </h3>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-[#9D968B]">
+                    Update the Main Admin Key used to unlock this dashboard from any device.
+                  </p>
+
+                  <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[#CFC8BC]">
+                        Current Key *
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        value={currentAdminKeyInput}
+                        onChange={(e) => setCurrentAdminKeyInput(e.target.value)}
+                        placeholder="Current key"
+                        className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#CFC8BC]">New Key *</label>
+                      <input
+                        type="password"
+                        required
+                        minLength={4}
+                        value={newAdminKeyInput}
+                        onChange={(e) => setNewAdminKeyInput(e.target.value)}
+                        placeholder="New key"
+                        className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#CFC8BC]">
+                        Confirm New Key *
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        minLength={4}
+                        value={confirmNewAdminKeyInput}
+                        onChange={(e) => setConfirmNewAdminKeyInput(e.target.value)}
+                        placeholder="Confirm key"
+                        className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={changingAdminKey}
+                    className="mt-4 min-h-[42px] border border-[#C9A45C] bg-[#C9A45C]/15 px-5 py-2 text-xs font-semibold tracking-wider text-[#E2C587] transition-colors hover:bg-[#C9A45C] hover:text-[#060607] disabled:opacity-60 cursor-pointer"
+                  >
+                    {changingAdminKey ? 'Updating Key...' : 'Update Main Admin Key'}
+                  </button>
+                </form>
+                </>
               )}
             </div>
 
@@ -1210,11 +1400,11 @@ export function AdminDashboard({
                       <h4 className="font-serif text-xl text-[#F5F1E8]">Revoke Sub-Admin?</h4>
                     </div>
                     <p className="mt-3 text-sm leading-relaxed text-[#9D968B]">
-                      Revoke cloud catalog access for{' '}
+                      Revoke catalog access for{' '}
                       <span className="font-medium text-[#F5F1E8]">
-                        {confirmDeleteSubAdmin.email}
+                        @{confirmDeleteSubAdmin.username} ({confirmDeleteSubAdmin.label})
                       </span>
-                      ?
+                      ? They will be logged out immediately on all devices.
                     </p>
                     <div className="mt-6 flex items-center justify-end gap-3">
                       <button

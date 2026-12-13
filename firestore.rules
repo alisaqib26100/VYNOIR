@@ -1,0 +1,265 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isMainAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email.lower() == 'ali.saqib45670@gmail.com';
+    }
+
+    function currentUserEmailKey() {
+      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isSubAdmin() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/subAdmins/$(currentUserEmailKey()));
+    }
+
+    function isCatalogEditor() {
+      return isMainAdmin() || isSubAdmin();
+    }
+
+    // Entity validation blueprints
+    function isValidProduct(data, docId) {
+      return data.keys().hasAll([
+          'id', 'name', 'price', 'category', 'size', 'image',
+          'description', 'createdAt', 'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'price', 'category', 'size', 'image',
+          'description', 'notes', 'longevity', 'imageTone',
+          'createdAt', 'updatedAt', 'updatedBy'
+        ])
+        && data.id is string && data.id == docId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.price is number && data.price > 0 && data.price <= 10000000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.size is string && data.size.size() >= 1 && data.size.size() <= 40
+        && data.image is string && data.image.size() >= 1 && data.image.size() <= 400000
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 2000
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && (!('longevity' in data) || (data.longevity is string && data.longevity.size() <= 60))
+        && (!('imageTone' in data) || (data.imageTone is string && data.imageTone in ['royale', 'noir', 'amber', 'musk', 'neutral']))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidStoreConfig(data) {
+      return data.keys().hasAll([
+          'whatsappNumber', 'bankName', 'bankAccountTitle', 'bankAccountNumber',
+          'instagramHandle', 'email', 'city', 'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'whatsappNumber', 'bankName', 'bankAccountTitle', 'bankAccountNumber',
+          'walletName', 'walletNumber', 'instagramHandle', 'email', 'city',
+          'updatedAt', 'updatedBy'
+        ])
+        && data.whatsappNumber is string && data.whatsappNumber.size() >= 8 && data.whatsappNumber.size() <= 30
+        && data.bankName is string && data.bankName.size() >= 1 && data.bankName.size() <= 100
+        && data.bankAccountTitle is string && data.bankAccountTitle.size() >= 1 && data.bankAccountTitle.size() <= 100
+        && data.bankAccountNumber is string && data.bankAccountNumber.size() >= 4 && data.bankAccountNumber.size() <= 60
+        && (!('walletName' in data) || (data.walletName is string && data.walletName.size() <= 60))
+        && (!('walletNumber' in data) || (data.walletNumber is string && data.walletNumber.size() <= 40))
+        && data.instagramHandle is string && data.instagramHandle.size() <= 200
+        && data.email is string && data.email.size() <= 120
+        && data.city is string && data.city.size() <= 120
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidAdSlot(slot, expectedId) {
+      return slot is map
+        && slot.keys().hasAll(['id', 'label', 'recommendedSize', 'enabled', 'network', 'renderMode', 'code'])
+        && slot.keys().hasOnly(['id', 'label', 'recommendedSize', 'enabled', 'network', 'renderMode', 'code'])
+        && slot.id is string && slot.id == expectedId
+        && slot.label is string && slot.label.size() >= 1 && slot.label.size() <= 120
+        && slot.recommendedSize is string && slot.recommendedSize.size() <= 80
+        && slot.enabled is bool
+        && slot.network is string && slot.network in ['adsense', 'adsterra', 'custom']
+        && slot.renderMode is string && slot.renderMode in ['auto', 'direct', 'iframe']
+        && slot.code is string && slot.code.size() <= 12000;
+    }
+
+    function isValidAdConfig(data) {
+      return data.keys().hasAll([
+          'enabled', 'showSlotGuides', 'adsenseClientId', 'adsTxt',
+          'headCode', 'bodyCode', 'slots', 'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'enabled', 'showSlotGuides', 'adsenseClientId', 'adsTxt',
+          'headCode', 'bodyCode', 'slots', 'updatedAt', 'updatedBy'
+        ])
+        && data.enabled is bool
+        && data.showSlotGuides is bool
+        && data.adsenseClientId is string && data.adsenseClientId.size() <= 80
+        && data.adsTxt is string && data.adsTxt.size() <= 5000
+        && data.headCode is string && data.headCode.size() <= 15000
+        && data.bodyCode is string && data.bodyCode.size() <= 15000
+        && data.slots is map
+        && data.slots.keys().hasAll(['topBanner', 'midCatalog', 'beforeFooter', 'stickyBottom'])
+        && data.slots.keys().hasOnly(['topBanner', 'midCatalog', 'beforeFooter', 'stickyBottom'])
+        && isValidAdSlot(data.slots.topBanner, 'topBanner')
+        && isValidAdSlot(data.slots.midCatalog, 'midCatalog')
+        && isValidAdSlot(data.slots.beforeFooter, 'beforeFooter')
+        && isValidAdSlot(data.slots.stickyBottom, 'stickyBottom')
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidReview(data, docId) {
+      return data.keys().hasAll([
+          'id', 'author', 'city', 'role', 'productName', 'rating',
+          'comment', 'date', 'verified', 'authorUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'author', 'city', 'role', 'productName', 'rating',
+          'comment', 'date', 'verified', 'authorUid', 'createdAt'
+        ])
+        && data.id is string && data.id == docId && isValidId(data.id)
+        && data.author is string && data.author.size() >= 1 && data.author.size() <= 80
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 60
+        && data.role is string && data.role.size() <= 80
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 120
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() >= 2 && data.comment.size() <= 1000
+        && data.date is string && data.date.size() >= 1 && data.date.size() <= 40
+        && data.verified is bool
+        && data.authorUid is string && data.authorUid == request.auth.uid
+        && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidSubAdmin(data, docId) {
+      return data.keys().hasAll(['id', 'email', 'label', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly(['id', 'email', 'label', 'addedBy', 'createdAt'])
+        && data.id is string && data.id == docId && isValidId(data.id)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
+        && data.addedBy is string && data.addedBy == request.auth.uid
+        && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    // 1. Products Collection: Public storefront catalog; Main Admin & Sub-Admins can manage
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if resource.data.price > 0 && resource.data.price <= 10000000;
+      allow create: if isVerifiedUser()
+        && isValidId(productId)
+        && isValidProduct(incoming(), productId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isCatalogEditor();
+      allow update: if isVerifiedUser()
+        && isValidId(productId)
+        && isValidProduct(incoming(), productId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'price', 'category', 'size', 'image', 'description',
+          'notes', 'longevity', 'imageTone', 'updatedAt', 'updatedBy'
+        ])
+        && isCatalogEditor();
+      allow delete: if isVerifiedUser()
+        && isValidId(productId)
+        && isCatalogEditor();
+    }
+
+    // 2. Store Config Singleton: Public get for storefront contact/bank; Main Admin ONLY write
+    match /storeConfig/{configId} {
+      allow get: if configId == 'public';
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && configId == 'public'
+        && isValidStoreConfig(incoming())
+        && isMainAdmin();
+      allow update: if isVerifiedUser()
+        && configId == 'public'
+        && isValidStoreConfig(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'whatsappNumber', 'bankName', 'bankAccountTitle', 'bankAccountNumber',
+          'walletName', 'walletNumber', 'instagramHandle', 'email', 'city',
+          'updatedAt', 'updatedBy'
+        ])
+        && isMainAdmin();
+      allow delete: if isVerifiedUser() && configId == 'public' && isMainAdmin();
+    }
+
+    // 3. Ad Config Singleton: Public get for visitors & server SSR head injection; Main Admin ONLY write
+    match /adConfig/{configId} {
+      allow get: if configId == 'public';
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && configId == 'public'
+        && isValidAdConfig(incoming())
+        && isMainAdmin();
+      allow update: if isVerifiedUser()
+        && configId == 'public'
+        && isValidAdConfig(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'enabled', 'showSlotGuides', 'adsenseClientId', 'adsTxt',
+          'headCode', 'bodyCode', 'slots', 'updatedAt', 'updatedBy'
+        ])
+        && isMainAdmin();
+      allow delete: if isVerifiedUser() && configId == 'public' && isMainAdmin();
+    }
+
+    // 4. Reviews Collection: Public read; verified signed-in users can create their own review; Main Admin or author can delete
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if resource.data.rating >= 1 && resource.data.rating <= 5;
+      allow create: if isVerifiedUser()
+        && isValidId(reviewId)
+        && isValidReview(incoming(), reviewId);
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(reviewId)
+        && (isMainAdmin() || existing().authorUid == request.auth.uid);
+    }
+
+    // 5. Sub-Admins Collection: PII isolated; Main Admin manages all; user can only check their own doc
+    match /subAdmins/{subAdminId} {
+      allow get: if isVerifiedUser()
+        && isValidId(subAdminId)
+        && (isMainAdmin() || subAdminId == currentUserEmailKey());
+      allow list: if isMainAdmin() && resource.data.addedBy == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(subAdminId)
+        && isValidSubAdmin(incoming(), subAdminId)
+        && isMainAdmin();
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(subAdminId)
+        && isMainAdmin();
+    }
+  }
+}

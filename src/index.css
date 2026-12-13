@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --color-obsidian: #060607;
+  --color-surface: #0E0E11;
+  --color-surface-elevated: #141418;
+  --color-gold: #C9A45C;
+  --color-gold-light: #E2C587;
+  --color-gold-dim: #8D7039;
+  --color-ivory: #F5F1E8;
+  --color-muted: #9D968B;
+}
+
+@layer base {
+  html {
+    background-color: #060607;
+    color: #F5F1E8;
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: #060607;
+    color: #F5F1E8;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-serif);
+    text-wrap: balance;
+  }
+
+  button, a, input, select, textarea {
+    outline-color: #C9A45C;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #08080A;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #262420;
+    border-radius: 4px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #C9A45C;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

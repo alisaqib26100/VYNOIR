@@ -1,0 +1,6 @@
+{
+  "name": "VYNOIR Perfume",
+  "description": "VYNOIR Perfume — Long Lasting Luxury Perfume in Pakistan. Discover handcrafted Eau de Parfum fragrances with nationwide delivery.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

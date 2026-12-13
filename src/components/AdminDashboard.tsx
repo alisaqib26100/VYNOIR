@@ -1,0 +1,1248 @@
+import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
+import {
+  Check,
+  Cloud,
+  Image as ImageIcon,
+  KeyRound,
+  LogOut,
+  Megaphone,
+  Package,
+  Pencil,
+  Plus,
+  Shield,
+  ShieldAlert,
+  Tag,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { formatPKR, VYNOIR_BOTTLE_PATH, VYNOIR_LOGO_PATH } from '../data/defaults';
+import { MAIN_ADMIN_EMAIL } from '../firebase';
+import { AdConfig, AdminSession, Product, StoreSettings, SubAdmin } from '../types';
+import { AdminAdsPanel } from './AdminAdsPanel';
+import { ProductImage } from './ProductImage';
+
+interface AdminDashboardProps {
+  isOpen: boolean;
+  session: AdminSession | null;
+  products: Product[];
+  subAdmins: SubAdmin[];
+  settings: StoreSettings;
+  adConfig: AdConfig;
+  onClose: () => void;
+  onLogout: () => void;
+  onAddProduct: (product: Omit<Product, 'id' | 'createdAt'>) => Promise<void> | void;
+  onUpdateProduct: (product: Product) => Promise<void> | void;
+  onSetAllProductsPrice: (price: number) => Promise<void> | void;
+  onDeleteProduct: (productId: string) => Promise<void> | void;
+  onCreateSubAdmin: (email: string, label: string) => Promise<void> | void;
+  onDeleteSubAdmin: (subAdminId: string) => Promise<void> | void;
+  onUpdateSettings: (settings: StoreSettings) => Promise<void> | void;
+  onUpdateAdConfig: (adConfig: AdConfig) => Promise<void> | void;
+  onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
+}
+
+type AdminTab = 'products' | 'ads' | 'subadmins' | 'security';
+
+const PRESET_CATEGORIES = ['Oud', 'Oriental', 'Amber', 'Fresh', 'Woody', 'Floral', 'Limited'];
+const PRESET_SIZES = ['30 ml', '50 ml', '100 ml', '150 ml'];
+
+export function AdminDashboard({
+  isOpen,
+  session,
+  products,
+  subAdmins,
+  settings,
+  adConfig,
+  onClose,
+  onLogout,
+  onAddProduct,
+  onUpdateProduct,
+  onSetAllProductsPrice,
+  onDeleteProduct,
+  onCreateSubAdmin,
+  onDeleteSubAdmin,
+  onUpdateSettings,
+  onUpdateAdConfig,
+  onNotify,
+}: AdminDashboardProps) {
+  const isMainAdmin = session?.role === 'main';
+  const [activeTab, setActiveTab] = useState<AdminTab>('products');
+
+  // Product Form State
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  const [showProductForm, setShowProductForm] = useState(false);
+  const [prodName, setProdName] = useState('');
+  const [prodPrice, setProdPrice] = useState('');
+  const [prodCategory, setProdCategory] = useState('Oud');
+  const [prodSize, setProdSize] = useState('100 ml');
+  const [prodImage, setProdImage] = useState(VYNOIR_BOTTLE_PATH);
+  const [prodNotes, setProdNotes] = useState('');
+  const [prodLongevity, setProdLongevity] = useState('12+ Hours');
+  const [prodDescription, setProdDescription] = useState('');
+  const [savingProduct, setSavingProduct] = useState(false);
+
+  // Uniform Global Price Quick Action
+  const [uniformPriceInput, setUniformPriceInput] = useState('');
+  const [applyingUniformPrice, setApplyingUniformPrice] = useState(false);
+
+  // Inline Delete Confirmation State
+  const [confirmDeleteProduct, setConfirmDeleteProduct] = useState<Product | null>(null);
+  const [confirmDeleteSubAdmin, setConfirmDeleteSubAdmin] = useState<SubAdmin | null>(null);
+
+  // Store Settings State (Main Admin Only)
+  const [whatsappInput, setWhatsappInput] = useState(settings.whatsappNumber);
+  const [bankNameInput, setBankNameInput] = useState(settings.bankName);
+  const [bankAccountTitleInput, setBankAccountTitleInput] = useState(settings.bankAccountTitle);
+  const [bankAccountNumberInput, setBankAccountNumberInput] = useState(settings.bankAccountNumber);
+  const [walletNameInput, setWalletNameInput] = useState(settings.walletName || '');
+  const [walletNumberInput, setWalletNumberInput] = useState(settings.walletNumber || '');
+  const [instagramInput, setInstagramInput] = useState(settings.instagramHandle);
+  const [emailInput, setEmailInput] = useState(settings.email);
+  const [cityInput, setCityInput] = useState(settings.city);
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // Sub-Admin Creation State (Authorized Google Email)
+  const [newSubEmail, setNewSubEmail] = useState('');
+  const [newSubLabel, setNewSubLabel] = useState('');
+  const [creatingSubAdmin, setCreatingSubAdmin] = useState(false);
+
+  useEffect(() => {
+    if (!isMainAdmin && activeTab !== 'products') {
+      setActiveTab('products');
+    }
+  }, [isMainAdmin, activeTab]);
+
+  useEffect(() => {
+    setWhatsappInput(settings.whatsappNumber);
+    setBankNameInput(settings.bankName);
+    setBankAccountTitleInput(settings.bankAccountTitle);
+    setBankAccountNumberInput(settings.bankAccountNumber);
+    setWalletNameInput(settings.walletName || '');
+    setWalletNumberInput(settings.walletNumber || '');
+    setInstagramInput(settings.instagramHandle);
+    setEmailInput(settings.email);
+    setCityInput(settings.city);
+  }, [settings]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (confirmDeleteProduct) {
+          setConfirmDeleteProduct(null);
+        } else if (confirmDeleteSubAdmin) {
+          setConfirmDeleteSubAdmin(null);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, confirmDeleteProduct, confirmDeleteSubAdmin, onClose]);
+
+  const resetProductForm = () => {
+    setEditingProductId(null);
+    setProdName('');
+    setProdPrice('');
+    setProdCategory('Oud');
+    setProdSize('100 ml');
+    setProdImage(VYNOIR_BOTTLE_PATH);
+    setProdNotes('');
+    setProdLongevity('12+ Hours');
+    setProdDescription('');
+  };
+
+  const openAddProductForm = () => {
+    resetProductForm();
+    setShowProductForm(true);
+  };
+
+  const openEditProductForm = (product: Product) => {
+    setEditingProductId(product.id);
+    setProdName(product.name);
+    setProdPrice(String(product.price));
+    setProdCategory(product.category);
+    setProdSize(product.size);
+    setProdImage(product.image);
+    setProdNotes(product.notes || '');
+    setProdLongevity(product.longevity || '12+ Hours');
+    setProdDescription(product.description);
+    setShowProductForm(true);
+  };
+
+  const handleImageFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      onNotify('error', 'Invalid file type', 'Please select a PNG, JPG, or WebP image.');
+      return;
+    }
+    if (file.size > 260 * 1024) {
+      onNotify(
+        'error',
+        'Image too large for cloud sync',
+        'Please upload an image under 260 KB or paste an image URL.'
+      );
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setProdImage(reader.result);
+        onNotify('success', 'Image loaded', 'Preview updated in the product editor.');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveProduct = async (e: FormEvent) => {
+    e.preventDefault();
+    const numericPrice = Number(prodPrice);
+    if (!prodName.trim()) {
+      onNotify('error', 'Product name required', 'Please enter a perfume title.');
+      return;
+    }
+    if (!Number.isFinite(numericPrice) || numericPrice <= 0 || numericPrice > 10000000) {
+      onNotify('error', 'Valid price required', 'Enter a positive price in PKR.');
+      return;
+    }
+    if (!prodCategory.trim()) {
+      onNotify('error', 'Category required', 'Please choose or enter a fragrance category.');
+      return;
+    }
+    if (!prodSize.trim()) {
+      onNotify('error', 'Bottle size required', 'For example: 100 ml.');
+      return;
+    }
+    if (!prodDescription.trim()) {
+      onNotify('error', 'Description required', 'Add a concise luxury description for customers.');
+      return;
+    }
+
+    const finalImage = prodImage.trim() || VYNOIR_BOTTLE_PATH;
+    if (finalImage.length > 390000) {
+      onNotify('error', 'Image data too large', 'Use a shorter image URL or smaller image file.');
+      return;
+    }
+
+    setSavingProduct(true);
+    try {
+      if (editingProductId) {
+        const existing = products.find((p) => p.id === editingProductId);
+        await onUpdateProduct({
+          id: editingProductId,
+          name: prodName.trim().slice(0, 120),
+          price: Math.round(numericPrice),
+          category: prodCategory.trim().slice(0, 60),
+          size: prodSize.trim().slice(0, 40),
+          image: finalImage,
+          notes: prodNotes.trim().slice(0, 300) || undefined,
+          longevity: prodLongevity.trim().slice(0, 60) || '12+ Hours',
+          description: prodDescription.trim().slice(0, 2000),
+          imageTone:
+            finalImage === VYNOIR_BOTTLE_PATH ? existing?.imageTone || 'neutral' : 'neutral',
+          createdAt: existing?.createdAt,
+        });
+      } else {
+        await onAddProduct({
+          name: prodName.trim().slice(0, 120),
+          price: Math.round(numericPrice),
+          category: prodCategory.trim().slice(0, 60),
+          size: prodSize.trim().slice(0, 40),
+          image: finalImage,
+          notes: prodNotes.trim().slice(0, 300) || undefined,
+          longevity: prodLongevity.trim().slice(0, 60) || '12+ Hours',
+          description: prodDescription.trim().slice(0, 2000),
+          imageTone: 'neutral',
+        });
+      }
+
+      resetProductForm();
+      setShowProductForm(false);
+    } finally {
+      setSavingProduct(false);
+    }
+  };
+
+  const handleUniformPriceSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const numeric = Number(uniformPriceInput);
+    if (!Number.isFinite(numeric) || numeric <= 0 || numeric > 10000000) {
+      onNotify('error', 'Valid price required', 'Enter a positive PKR amount to apply globally.');
+      return;
+    }
+    setApplyingUniformPrice(true);
+    try {
+      await onSetAllProductsPrice(Math.round(numeric));
+      setUniformPriceInput('');
+    } finally {
+      setApplyingUniformPrice(false);
+    }
+  };
+
+  const handleCreateSubAdminSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isMainAdmin) {
+      onNotify('error', 'Permission denied', 'Only the Main Admin can manage sub-admins.');
+      return;
+    }
+    const cleanEmail = newSubEmail.trim().toLowerCase();
+    const cleanLabel = newSubLabel.trim() || cleanEmail.split('@')[0];
+    if (!cleanEmail.includes('@') || !cleanEmail.includes('.')) {
+      onNotify('error', 'Valid Google email required', 'Enter the sub-admin’s Google email address.');
+      return;
+    }
+    if (cleanEmail === MAIN_ADMIN_EMAIL) {
+      onNotify('error', 'Main Admin email', 'This email already has full Main Admin access.');
+      return;
+    }
+    if (subAdmins.some((s) => s.email.toLowerCase() === cleanEmail)) {
+      onNotify('error', 'Already added', 'This email is already registered as a sub-admin.');
+      return;
+    }
+
+    setCreatingSubAdmin(true);
+    try {
+      await onCreateSubAdmin(cleanEmail, cleanLabel);
+      setNewSubEmail('');
+      setNewSubLabel('');
+    } finally {
+      setCreatingSubAdmin(false);
+    }
+  };
+
+  const handleSaveStoreSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isMainAdmin) {
+      onNotify(
+        'error',
+        'Permission denied',
+        'Only the Main Admin can change WhatsApp number or Bank Account details.'
+      );
+      return;
+    }
+    const digits = whatsappInput.replace(/[^\d]/g, '');
+    if (digits.length < 10) {
+      onNotify(
+        'error',
+        'Invalid WhatsApp number',
+        'Enter a valid Pakistani number like 03027274010 or 923027274010.'
+      );
+      return;
+    }
+    if (!bankAccountNumberInput.trim() || bankAccountNumberInput.trim().length < 4) {
+      onNotify('error', 'Invalid bank account', 'Please enter a valid bank account number.');
+      return;
+    }
+
+    setSavingSettings(true);
+    try {
+      await onUpdateSettings({
+        ...settings,
+        whatsappNumber: digits.slice(0, 30),
+        bankName: (bankNameInput.trim() || 'UBL (United Bank Limited)').slice(0, 100),
+        bankAccountTitle: (bankAccountTitleInput.trim() || 'VYNOIR Perfume').slice(0, 100),
+        bankAccountNumber: bankAccountNumberInput.trim().slice(0, 60),
+        walletName: walletNameInput.trim().slice(0, 60),
+        walletNumber: walletNumberInput.trim().slice(0, 40),
+        instagramHandle: (instagramInput.trim() || settings.instagramHandle).slice(0, 200),
+        email: (emailInput.trim() || settings.email).slice(0, 120),
+        city: (cityInput.trim() || settings.city).slice(0, 120),
+      });
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  return (
+    <AnimatePresence>
+      {isOpen && session && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-5"
+          role="dialog"
+          aria-modal="true"
+          aria-label="VYNOIR Admin Dashboard"
+        >
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={onClose}
+            className="fixed inset-0 bg-black/85 backdrop-blur-sm"
+          />
+
+          <motion.div
+            initial={{ opacity: 0, y: 16, scale: 0.99 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.99 }}
+            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            className="relative z-10 flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden border border-[#28241D] bg-[#09090B] shadow-2xl"
+          >
+            {/* Top Bar */}
+            <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#1E1C17] bg-[#0D0D10] px-5 py-4 sm:px-7">
+              <div className="flex items-center gap-3">
+                <img
+                  src={VYNOIR_LOGO_PATH}
+                  alt="VYNOIR Logo"
+                  referrerPolicy="no-referrer"
+                  className="h-9 w-9 object-contain mix-blend-screen"
+                />
+                <div>
+                  <h2 className="font-serif text-xl font-medium text-[#F5F1E8] sm:text-2xl">
+                    VYNOIR Cloud Admin Dashboard
+                  </h2>
+                  <p className="text-xs text-[#9D968B]">
+                    {isMainAdmin
+                      ? `Main Administrator (${session.email}) · Live Global Sync`
+                      : `Sub-Admin (${session.email}) · Product Catalog Only`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="inline-flex min-h-[38px] items-center gap-2 border border-[#2C2820] px-3.5 py-2 text-xs font-medium text-[#CFC8BC] transition-colors hover:border-rose-500/50 hover:text-rose-300 cursor-pointer"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Logout</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close dashboard"
+                  className="inline-flex h-9 w-9 items-center justify-center border border-[#2C2820] text-[#CFC8BC] transition-colors hover:border-[#C9A45C] hover:text-[#F5F1E8] cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </header>
+
+            {/* Navigation Tabs */}
+            <div className="flex items-center gap-1 overflow-x-auto border-b border-[#1E1C17] bg-[#0B0B0E] px-5 py-2 sm:px-7">
+              <button
+                type="button"
+                onClick={() => setActiveTab('products')}
+                className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeTab === 'products'
+                    ? 'bg-[#C9A45C] text-[#060607]'
+                    : 'text-[#9D968B] hover:text-[#F5F1E8]'
+                }`}
+              >
+                <Package className="h-3.5 w-3.5" />
+                <span>Products &amp; Prices ({products.length})</span>
+              </button>
+
+              {isMainAdmin && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('ads')}
+                    className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeTab === 'ads'
+                        ? 'bg-[#C9A45C] text-[#060607]'
+                        : 'text-[#9D968B] hover:text-[#F5F1E8]'
+                    }`}
+                  >
+                    <Megaphone className="h-3.5 w-3.5" />
+                    <span>Ads &amp; AdSense</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('subadmins')}
+                    className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeTab === 'subadmins'
+                        ? 'bg-[#C9A45C] text-[#060607]'
+                        : 'text-[#9D968B] hover:text-[#F5F1E8]'
+                    }`}
+                  >
+                    <Users className="h-3.5 w-3.5" />
+                    <span>Sub-Admins ({subAdmins.length})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('security')}
+                    className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeTab === 'security'
+                        ? 'bg-[#C9A45C] text-[#060607]'
+                        : 'text-[#9D968B] hover:text-[#F5F1E8]'
+                    }`}
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>WhatsApp, Bank &amp; Socials</span>
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* Content Area */}
+            <div className="flex-1 overflow-y-auto p-5 sm:p-7">
+              {/* TAB 1: PRODUCTS & GLOBAL PRICING */}
+              {activeTab === 'products' && (
+                <div className="space-y-6">
+                  {!isMainAdmin && (
+                    <div className="flex items-start gap-3 border border-[#2A251D] bg-[#111115] px-4 py-3 text-xs text-[#CFC8BC]">
+                      <Shield className="mt-0.5 h-4 w-4 shrink-0 text-[#C9A45C]" />
+                      <span>
+                        Signed in as Sub-Admin. You can add, edit, and delete products. Ads &amp;
+                        AdSense codes, WhatsApp number, UBL Bank Account details, and Sub-Admin
+                        accounts are strictly locked to the Main Administrator at the database
+                        level.
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Quick Uniform Price Tool (Apply Same Price to ALL Perfumes Globally) */}
+                  <form
+                    onSubmit={handleUniformPriceSubmit}
+                    className="flex flex-col gap-4 border border-[#2A251D] bg-[#0F0F13] p-4 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="flex items-start gap-3">
+                      <Tag className="mt-0.5 h-4 w-4 shrink-0 text-[#C9A45C]" />
+                      <div>
+                        <p className="text-sm font-medium text-[#F5F1E8]">
+                          Global Uniform Price (Syncs to Every Visitor)
+                        </p>
+                        <p className="mt-0.5 text-xs text-[#9D968B]">
+                          Set one price once and apply it to all {products.length} perfumes in the
+                          cloud — or edit individual products below.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <input
+                        type="number"
+                        min={1}
+                        max={10000000}
+                        value={uniformPriceInput}
+                        onChange={(e) => setUniformPriceInput(e.target.value)}
+                        placeholder="e.g. 4500"
+                        className="min-h-[40px] w-36 border border-[#26231D] bg-[#08080A] px-3 py-2 text-sm text-[#F5F1E8] tabular-nums placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={applyingUniformPrice}
+                        className="min-h-[40px] border border-[#C9A45C] bg-[#C9A45C]/15 px-4 py-2 text-xs font-semibold tracking-wider text-[#E2C587] transition-colors hover:bg-[#C9A45C] hover:text-[#060607] whitespace-nowrap cursor-pointer disabled:opacity-60"
+                      >
+                        {applyingUniformPrice ? 'Applying...' : 'Apply to All'}
+                      </button>
+                    </div>
+                  </form>
+
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h3 className="font-serif text-2xl font-medium text-[#F5F1E8]">
+                        Perfume Catalog
+                      </h3>
+                      <p className="mt-0.5 flex items-center gap-1.5 text-xs text-[#9D968B]">
+                        <Cloud className="h-3.5 w-3.5 text-[#C9A45C]" />
+                        <span>
+                          Every price change saves to Firebase Cloud and shows live to all users on
+                          every device.
+                        </span>
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (showProductForm) {
+                          resetProductForm();
+                          setShowProductForm(false);
+                        } else {
+                          openAddProductForm();
+                        }
+                      }}
+                      className="inline-flex min-h-[42px] items-center gap-2 bg-[#C9A45C] px-5 py-2.5 text-xs font-semibold tracking-wider text-[#060607] transition-colors hover:bg-[#E2C587] whitespace-nowrap cursor-pointer"
+                    >
+                      {showProductForm ? (
+                        <>
+                          <X className="h-4 w-4" />
+                          <span>Close Form</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="h-4 w-4" />
+                          <span>Add New Product</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Add / Edit Product Form */}
+                  {showProductForm && (
+                    <form
+                      onSubmit={handleSaveProduct}
+                      className="border border-[#2A261E] bg-[#0F0F13] p-5 sm:p-6"
+                    >
+                      <div className="flex items-center justify-between border-b border-[#1E1C17] pb-4">
+                        <h4 className="font-serif text-xl font-medium text-[#E2C587]">
+                          {editingProductId ? 'Edit Perfume Details' : 'Add New Perfume'}
+                        </h4>
+                        {editingProductId && (
+                          <button
+                            type="button"
+                            onClick={openAddProductForm}
+                            className="text-xs text-[#9D968B] underline hover:text-[#F5F1E8] cursor-pointer"
+                          >
+                            Switch to Add New
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-12">
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-8">
+                          <div className="sm:col-span-2">
+                            <label className="block text-xs font-medium text-[#CFC8BC]">
+                              Perfume Name *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              maxLength={120}
+                              value={prodName}
+                              onChange={(e) => setProdName(e.target.value)}
+                              placeholder="e.g. VYNOIR Velvet Saffron"
+                              className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-[#CFC8BC]">
+                              Price (PKR) *
+                            </label>
+                            <input
+                              type="number"
+                              required
+                              min={1}
+                              max={10000000}
+                              value={prodPrice}
+                              onChange={(e) => setProdPrice(e.target.value)}
+                              placeholder="7500"
+                              className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] tabular-nums placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-[#CFC8BC]">
+                              Category *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              maxLength={60}
+                              list="vynoir-categories"
+                              value={prodCategory}
+                              onChange={(e) => setProdCategory(e.target.value)}
+                              placeholder="Oud, Oriental, Amber, Fresh..."
+                              className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                            />
+                            <datalist id="vynoir-categories">
+                              {PRESET_CATEGORIES.map((cat) => (
+                                <option key={cat} value={cat} />
+                              ))}
+                            </datalist>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-[#CFC8BC]">
+                              Bottle Size *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              maxLength={40}
+                              list="vynoir-sizes"
+                              value={prodSize}
+                              onChange={(e) => setProdSize(e.target.value)}
+                              placeholder="100 ml"
+                              className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                            />
+                            <datalist id="vynoir-sizes">
+                              {PRESET_SIZES.map((sz) => (
+                                <option key={sz} value={sz} />
+                              ))}
+                            </datalist>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-[#CFC8BC]">
+                              Longevity (Optional)
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={60}
+                              value={prodLongevity}
+                              onChange={(e) => setProdLongevity(e.target.value)}
+                              placeholder="12+ Hours"
+                              className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-xs font-medium text-[#CFC8BC]">
+                              Key Fragrance Notes (Optional)
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={300}
+                              value={prodNotes}
+                              onChange={(e) => setProdNotes(e.target.value)}
+                              placeholder="e.g. Saffron · Cambodian Oud · Vanilla"
+                              className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-xs font-medium text-[#CFC8BC]">
+                              Image URL *
+                            </label>
+                            <input
+                              type="text"
+                              value={prodImage}
+                              onChange={(e) => setProdImage(e.target.value)}
+                              placeholder="Paste image URL or upload below"
+                              className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                            />
+                            <div className="mt-2 flex flex-wrap items-center gap-2.5">
+                              <button
+                                type="button"
+                                onClick={() => setProdImage(VYNOIR_BOTTLE_PATH)}
+                                className="inline-flex items-center gap-1.5 border border-[#2A261F] px-3 py-1.5 text-xs text-[#CFC8BC] transition-colors hover:border-[#C9A45C] hover:text-[#E2C587] cursor-pointer"
+                              >
+                                <ImageIcon className="h-3.5 w-3.5" />
+                                <span>Use VYNOIR Signature Photo</span>
+                              </button>
+                              <label className="inline-flex items-center gap-1.5 border border-[#2A261F] px-3 py-1.5 text-xs text-[#CFC8BC] transition-colors hover:border-[#C9A45C] hover:text-[#E2C587] cursor-pointer">
+                                <Upload className="h-3.5 w-3.5" />
+                                <span>Upload Image (&lt;260KB)</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  onChange={handleImageFileUpload}
+                                  className="sr-only"
+                                />
+                              </label>
+                            </div>
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-xs font-medium text-[#CFC8BC]">
+                              Description *
+                            </label>
+                            <textarea
+                              required
+                              maxLength={2000}
+                              rows={3}
+                              value={prodDescription}
+                              onChange={(e) => setProdDescription(e.target.value)}
+                              placeholder="Describe the scent character, projection, and best occasion..."
+                              className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col justify-between lg:col-span-4">
+                          <div>
+                            <p className="text-xs font-medium text-[#CFC8BC]">Live Bottle Preview</p>
+                            <div className="mt-2 aspect-[4/5] w-full overflow-hidden border border-[#26231D] bg-[#08080A]">
+                              <ProductImage
+                                src={prodImage || VYNOIR_BOTTLE_PATH}
+                                alt={prodName || 'Perfume preview'}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="mt-5 flex items-center gap-2.5">
+                            <button
+                              type="submit"
+                              disabled={savingProduct}
+                              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 bg-[#C9A45C] px-4 py-2.5 text-xs font-semibold tracking-wider text-[#060607] transition-colors hover:bg-[#E2C587] disabled:opacity-60 cursor-pointer"
+                            >
+                              <Check className="h-4 w-4" />
+                              <span>
+                                {savingProduct
+                                  ? 'Syncing...'
+                                  : editingProductId
+                                    ? 'Update Product'
+                                    : 'Save Product'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                resetProductForm();
+                                setShowProductForm(false);
+                              }}
+                              className="min-h-[44px] border border-[#2A261F] px-4 py-2.5 text-xs text-[#9D968B] transition-colors hover:text-[#F5F1E8] cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Products List */}
+                  <div className="border border-[#1E1C17] bg-[#0D0D10]">
+                    {products.length === 0 ? (
+                      <div className="p-12 text-center">
+                        <p className="font-serif text-xl text-[#F5F1E8]">No products in catalog</p>
+                        <p className="mt-1 text-xs text-[#9D968B]">
+                          Add your first VYNOIR fragrance using the button above.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-[#1A1814]">
+                        {products.map((product) => (
+                          <div
+                            key={product.id}
+                            className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between"
+                          >
+                            <div className="flex items-center gap-4 min-w-0">
+                              <div className="h-16 w-14 shrink-0 overflow-hidden border border-[#24211B] bg-[#121216]">
+                                <ProductImage
+                                  src={product.image}
+                                  alt={product.name}
+                                  tone={product.imageTone}
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <h4 className="truncate font-serif text-lg font-medium text-[#F5F1E8]">
+                                  {product.name}
+                                </h4>
+                                <p className="mt-0.5 text-xs text-[#9D968B]">
+                                  {product.category} · {product.size} ·{' '}
+                                  <span className="font-semibold text-[#E2C587] tabular-nums">
+                                    {formatPKR(product.price)}
+                                  </span>
+                                </p>
+                                <p className="mt-1 line-clamp-1 text-xs text-[#7D776D]">
+                                  {product.description}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openEditProductForm(product)}
+                                className="inline-flex min-h-[38px] items-center gap-1.5 border border-[#2A261F] px-3.5 py-2 text-xs font-medium text-[#CFC8BC] transition-colors hover:border-[#C9A45C] hover:text-[#E2C587] cursor-pointer"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteProduct(product)}
+                                className="inline-flex min-h-[38px] items-center gap-1.5 border border-[#2A261F] px-3.5 py-2 text-xs font-medium text-[#9D968B] transition-colors hover:border-rose-500/50 hover:text-rose-400 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>Delete</span>
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 2: ADS & ADSENSE (MAIN ADMIN ONLY) */}
+              {activeTab === 'ads' && isMainAdmin && (
+                <AdminAdsPanel adConfig={adConfig} onSaveAdConfig={onUpdateAdConfig} />
+              )}
+
+              {/* TAB 3: SUB-ADMIN MANAGEMENT (MAIN ADMIN ONLY) */}
+              {activeTab === 'subadmins' && isMainAdmin && (
+                <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+                  <div className="lg:col-span-5">
+                    <form
+                      onSubmit={handleCreateSubAdminSubmit}
+                      className="border border-[#1E1C17] bg-[#0D0D10] p-6"
+                    >
+                      <h3 className="font-serif text-2xl font-medium text-[#F5F1E8]">
+                        Authorize Sub-Admin
+                      </h3>
+                      <p className="mt-1 text-xs leading-relaxed text-[#9D968B]">
+                        Add a team member’s Google email. Once authorized, they can sign in with
+                        Google to add, edit, or delete catalog perfumes — but Firestore rules block
+                        them from changing Ads, WhatsApp, UBL Bank Account, or Admin accounts.
+                      </p>
+
+                      <div className="mt-5 space-y-4">
+                        <div>
+                          <label className="block text-xs font-medium text-[#CFC8BC]">
+                            Sub-Admin Google Email *
+                          </label>
+                          <input
+                            type="email"
+                            required
+                            maxLength={120}
+                            value={newSubEmail}
+                            onChange={(e) => setNewSubEmail(e.target.value)}
+                            placeholder="team.member@gmail.com"
+                            className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[#CFC8BC]">
+                            Name / Role Label *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            maxLength={80}
+                            value={newSubLabel}
+                            onChange={(e) => setNewSubLabel(e.target.value)}
+                            placeholder="e.g. Lahore Store Manager"
+                            className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={creatingSubAdmin}
+                          className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 bg-[#C9A45C] px-5 py-2.5 text-xs font-semibold tracking-wider text-[#060607] transition-colors hover:bg-[#E2C587] disabled:opacity-60 cursor-pointer"
+                        >
+                          <Plus className="h-4 w-4" />
+                          <span>{creatingSubAdmin ? 'Adding...' : 'Authorize Sub-Admin'}</span>
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+
+                  <div className="lg:col-span-7">
+                    <div className="border border-[#1E1C17] bg-[#0D0D10]">
+                      <div className="border-b border-[#1E1C17] px-6 py-4">
+                        <h3 className="font-serif text-xl font-medium text-[#F5F1E8]">
+                          Administrator Accounts
+                        </h3>
+                      </div>
+
+                      <div className="divide-y divide-[#1A1814]">
+                        <div className="flex items-center justify-between gap-4 bg-[#111115]/60 px-6 py-4">
+                          <div>
+                            <p className="text-sm font-semibold text-[#E2C587]">
+                              Main Administrator
+                            </p>
+                            <p className="mt-0.5 text-xs text-[#9D968B]">
+                              {MAIN_ADMIN_EMAIL} · Root Owner (Protected)
+                            </p>
+                          </div>
+                          <span className="text-xs text-[#9D968B]">Protected</span>
+                        </div>
+
+                        {subAdmins.length === 0 ? (
+                          <div className="px-6 py-10 text-center">
+                            <p className="text-sm text-[#CFC8BC]">No sub-admins authorized yet.</p>
+                            <p className="mt-1 text-xs text-[#7D776D]">
+                              Add a team member’s Google email on the left to delegate product
+                              catalog updates.
+                            </p>
+                          </div>
+                        ) : (
+                          subAdmins.map((sa) => (
+                            <div
+                              key={sa.id}
+                              className="flex flex-wrap items-center justify-between gap-4 px-6 py-4"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-sm font-medium text-[#F5F1E8]">{sa.label}</p>
+                                <p className="mt-0.5 text-xs text-[#CFC8BC]">{sa.email}</p>
+                                <p className="mt-0.5 text-[11px] text-[#7D776D]">
+                                  Added {new Date(sa.createdAt).toLocaleDateString('en-PK')}
+                                </p>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteSubAdmin(sa)}
+                                className="inline-flex min-h-[36px] items-center gap-1.5 border border-[#2A261F] px-3 py-1.5 text-xs text-[#9D968B] transition-colors hover:border-rose-500/50 hover:text-rose-400 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>Revoke</span>
+                              </button>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 4: WHATSAPP, BANK & SOCIAL SETTINGS (MAIN ADMIN ONLY) */}
+              {activeTab === 'security' && isMainAdmin && (
+                <form
+                  onSubmit={handleSaveStoreSettings}
+                  className="mx-auto max-w-2xl border border-[#1E1C17] bg-[#0D0D10] p-6"
+                >
+                  <h3 className="font-serif text-2xl font-medium text-[#F5F1E8]">
+                    WhatsApp, Bank Account &amp; Social Settings
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-[#9D968B]">
+                    Synced in Firebase Cloud so every visitor sees your live WhatsApp number, UBL
+                    bank account, and social links immediately. Sub-Admins cannot access or edit
+                    these fields.
+                  </p>
+
+                  <div className="mt-5 space-y-4">
+                    <div>
+                      <label className="block text-xs font-medium text-[#CFC8BC]">
+                        WhatsApp Order Number *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={30}
+                        value={whatsappInput}
+                        onChange={(e) => setWhatsappInput(e.target.value)}
+                        placeholder="03027274010"
+                        className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] tabular-nums placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-xs font-medium text-[#CFC8BC]">
+                          Bank Name *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          maxLength={100}
+                          value={bankNameInput}
+                          onChange={(e) => setBankNameInput(e.target.value)}
+                          placeholder="UBL (United Bank Limited)"
+                          className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[#CFC8BC]">
+                          Account Title *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          maxLength={100}
+                          value={bankAccountTitleInput}
+                          onChange={(e) => setBankAccountTitleInput(e.target.value)}
+                          placeholder="VYNOIR Perfume"
+                          className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-[#CFC8BC]">
+                        Bank Account Number *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={60}
+                        value={bankAccountNumberInput}
+                        onChange={(e) => setBankAccountNumberInput(e.target.value)}
+                        placeholder="0553390397223"
+                        className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 font-mono text-sm text-[#F5F1E8] tabular-nums placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-xs font-medium text-[#CFC8BC]">
+                          EasyPaisa / JazzCash Label (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={60}
+                          value={walletNameInput}
+                          onChange={(e) => setWalletNameInput(e.target.value)}
+                          placeholder="e.g. JazzCash / EasyPaisa"
+                          className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[#CFC8BC]">
+                          Mobile Wallet Number (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={40}
+                          value={walletNumberInput}
+                          onChange={(e) => setWalletNumberInput(e.target.value)}
+                          placeholder="e.g. 03027274010"
+                          className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 font-mono text-sm text-[#F5F1E8] tabular-nums placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-xs font-medium text-[#CFC8BC]">
+                          Instagram Handle or Profile Link
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={200}
+                          value={instagramInput}
+                          onChange={(e) => setInstagramInput(e.target.value)}
+                          placeholder="vynoir.perfume or https://instagram.com/..."
+                          className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-[#CFC8BC]">
+                          Contact Email
+                        </label>
+                        <input
+                          type="email"
+                          maxLength={120}
+                          value={emailInput}
+                          onChange={(e) => setEmailInput(e.target.value)}
+                          placeholder="concierge@vynoirperfume.pk"
+                          className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-[#CFC8BC]">
+                        Cities / Location Line
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={cityInput}
+                        onChange={(e) => setCityInput(e.target.value)}
+                        placeholder="Lahore · Karachi · Islamabad"
+                        className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={savingSettings}
+                      className="min-h-[44px] w-full bg-[#C9A45C] px-5 py-2.5 text-xs font-semibold tracking-wider text-[#060607] transition-colors hover:bg-[#E2C587] disabled:opacity-60 cursor-pointer"
+                    >
+                      {savingSettings ? 'Saving to Cloud...' : 'Save All Account & Social Details'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+
+            {/* Inline Delete Confirmation Overlay (Product) */}
+            <AnimatePresence>
+              {confirmDeleteProduct && (
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  className="absolute inset-0 z-30 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+                >
+                  <div className="w-full max-w-sm border border-[#2F2A22] bg-[#101014] p-6 shadow-2xl">
+                    <div className="flex items-center gap-3 text-rose-400">
+                      <ShieldAlert className="h-5 w-5 shrink-0" />
+                      <h4 className="font-serif text-xl text-[#F5F1E8]">Delete Product?</h4>
+                    </div>
+                    <p className="mt-3 text-sm leading-relaxed text-[#9D968B]">
+                      Are you sure you want to permanently remove{' '}
+                      <span className="font-medium text-[#F5F1E8]">
+                        {confirmDeleteProduct.name}
+                      </span>{' '}
+                      for all storefront visitors?
+                    </p>
+                    <div className="mt-6 flex items-center justify-end gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteProduct(null)}
+                        className="min-h-[40px] border border-[#2A261F] px-4 py-2 text-xs text-[#CFC8BC] transition-colors hover:text-[#F5F1E8] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const targetId = confirmDeleteProduct.id;
+                          setConfirmDeleteProduct(null);
+                          await onDeleteProduct(targetId);
+                          if (editingProductId === targetId) {
+                            resetProductForm();
+                            setShowProductForm(false);
+                          }
+                        }}
+                        className="min-h-[40px] bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-rose-500 cursor-pointer"
+                      >
+                        Confirm Delete
+                      </button>
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Inline Delete Confirmation Overlay (Sub-Admin) */}
+            <AnimatePresence>
+              {confirmDeleteSubAdmin && (
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  className="absolute inset-0 z-30 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+                >
+                  <div className="w-full max-w-sm border border-[#2F2A22] bg-[#101014] p-6 shadow-2xl">
+                    <div className="flex items-center gap-3 text-rose-400">
+                      <ShieldAlert className="h-5 w-5 shrink-0" />
+                      <h4 className="font-serif text-xl text-[#F5F1E8]">Revoke Sub-Admin?</h4>
+                    </div>
+                    <p className="mt-3 text-sm leading-relaxed text-[#9D968B]">
+                      Revoke cloud catalog access for{' '}
+                      <span className="font-medium text-[#F5F1E8]">
+                        {confirmDeleteSubAdmin.email}
+                      </span>
+                      ?
+                    </p>
+                    <div className="mt-6 flex items-center justify-end gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteSubAdmin(null)}
+                        className="min-h-[40px] border border-[#2A261F] px-4 py-2 text-xs text-[#CFC8BC] transition-colors hover:text-[#F5F1E8] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const targetId = confirmDeleteSubAdmin.id;
+                          setConfirmDeleteSubAdmin(null);
+                          await onDeleteSubAdmin(targetId);
+                        }}
+                        className="min-h-[40px] bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-rose-500 cursor-pointer"
+                      >
+                        Revoke Access
+                      </button>
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+}

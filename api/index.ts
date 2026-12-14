@@ -418,18 +418,87 @@ export function getStorageMode(): StorageMode {
 }
 
 const REDIS_STORE_KEY = 'vynoir:store:v1';
+const REDIS_IMAGE_PREFIX = 'vynoir:img:';
 
 // Use /tmp on serverless read-only platforms (Vercel) and ./data on standard Node servers
 const DATA_DIR = process.env.VERCEL
   ? path.join(os.tmpdir(), 'vynoir-data')
   : path.resolve(__dirname, '..', 'data');
 const STORE_FILE = path.resolve(DATA_DIR, 'vynoir-store.json');
+const IMAGES_DIR = path.resolve(DATA_DIR, 'images');
 
-// 7-day session TTL; signing key is read from env, or persisted in shared DB so multi-instance
+// 30-day session TTL; signing key is read from env, or persisted in shared DB so multi-instance
 // serverless deployments (Vercel) validate tokens seamlessly across cold starts.
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const ADMIN_SESSION_COOKIE = 'vynoir_admin_session';
 const FALLBACK_PROCESS_SECRET = crypto.randomBytes(32).toString('hex');
 const revokedTokens = new Map<string, number>();
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  if (proto.includes('https')) return true;
+  return Boolean(process.env.VERCEL);
+}
+
+function parseCookieValue(req: Request, name: string): string {
+  const raw = req.headers.cookie;
+  if (!raw) return '';
+  const parts = raw.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return part.slice(idx + 1).trim();
+      }
+    }
+  }
+  return '';
+}
+
+function setAdminSessionCookie(req: Request, res: Response, token: string): void {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  const encoded = encodeURIComponent(token);
+  const cookie = isHttpsRequest(req)
+    ? `${ADMIN_SESSION_COOKIE}=${encoded}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`
+    : `${ADMIN_SESSION_COOKIE}=${encoded}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; SameSite=Lax`;
+  res.append('Set-Cookie', cookie);
+}
+
+function clearAdminSessionCookie(req: Request, res: Response): void {
+  const cookie = isHttpsRequest(req)
+    ? `${ADMIN_SESSION_COOKIE}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Secure; SameSite=None; Partitioned`
+    : `${ADMIN_SESSION_COOKIE}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax`;
+  res.append('Set-Cookie', cookie);
+}
+
+function verifyCookieCsrf(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return true;
+  }
+  const xrw = String(req.headers['x-requested-with'] || '').trim();
+  if (xrw === 'XMLHttpRequest') {
+    return true;
+  }
+  const origin = String(req.headers.origin || '').trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (origin && host) {
+    try {
+      return new URL(origin).host.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 
 // Simple per-IP rate limiting for auth & public mutation endpoints
 const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -1090,11 +1159,164 @@ function ensureTodayBucket(analytics: AnalyticsSummary): DailyAnalyticsStat {
   return analytics.dailyStats[dateKey];
 }
 
+// =========================================================================
+// PERMANENT UPLOADED PRODUCT IMAGE STORE (Disk + Dedicated Upstash Redis Key)
+// Stores each uploaded image independently under `vynoir:img:<id>` so product
+// photos stay permanently across reloads & devices without bloating store JSON.
+// =========================================================================
+
+interface StoredImageRecord {
+  mime: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+  data: string; // pure base64 payload
+}
+
+const IMAGE_ID_REGEX = /^[a-zA-Z0-9_-]{6,80}$/;
+const uploadedImageCache = new Map<string, StoredImageRecord>();
+const MAX_CACHED_IMAGES = 60;
+
+function cacheUploadedImage(id: string, record: StoredImageRecord): void {
+  if (uploadedImageCache.size >= MAX_CACHED_IMAGES) {
+    const oldestKey = uploadedImageCache.keys().next().value;
+    if (oldestKey) uploadedImageCache.delete(oldestKey);
+  }
+  uploadedImageCache.set(id, record);
+}
+
+function resolveConfinedImagePath(id: string): string | null {
+  if (!IMAGE_ID_REGEX.test(id)) return null;
+  const resolved = path.resolve(IMAGES_DIR, `${id}.json`);
+  if (!resolved.startsWith(IMAGES_DIR + path.sep)) return null;
+  return resolved;
+}
+
+function normalizeImageMime(
+  rawExt: string
+): 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' | null {
+  const lower = rawExt.toLowerCase();
+  if (lower === 'png') return 'image/png';
+  if (lower === 'jpg' || lower === 'jpeg') return 'image/jpeg';
+  if (lower === 'webp') return 'image/webp';
+  if (lower === 'gif') return 'image/gif';
+  return null;
+}
+
+async function persistUploadedDataUrl(imageValue: string): Promise<string> {
+  const trimmed = imageValue.trim();
+  const match = trimmed.match(
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/i
+  );
+  if (!match) return trimmed;
+
+  const mime = normalizeImageMime(match[1]);
+  const base64Data = match[2];
+  if (!mime || !base64Data) return trimmed;
+
+  const rawBuffer = Buffer.from(base64Data, 'base64');
+  if (rawBuffer.length === 0 || rawBuffer.length > 650_000) {
+    throw new Error('Uploaded image exceeds maximum size (650 KB after compression).');
+  }
+
+  const imgId = `img-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+  const record: StoredImageRecord = { mime, data: base64Data };
+  cacheUploadedImage(imgId, record);
+
+  const serialized = JSON.stringify(record);
+  const redis = getRedisCredentials();
+  if (redis) {
+    try {
+      const res = await fetch(redis.url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${redis.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(['SET', `${REDIS_IMAGE_PREFIX}${imgId}`, serialized]),
+      });
+      if (!res.ok) {
+        console.error('Upstash Redis image write failed with status:', res.status);
+      }
+    } catch (err) {
+      console.error('Failed to persist uploaded image to Upstash Redis:', err);
+    }
+  }
+
+  const diskPath = resolveConfinedImagePath(imgId);
+  if (diskPath) {
+    try {
+      if (!fs.existsSync(IMAGES_DIR)) {
+        fs.mkdirSync(IMAGES_DIR, { recursive: true });
+      }
+      const tmp = `${diskPath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, serialized, 'utf-8');
+      fs.renameSync(tmp, diskPath);
+    } catch (err) {
+      if (!redis) {
+        console.error('Failed to persist uploaded image to disk:', err);
+      }
+    }
+  }
+
+  return `/api/images/${imgId}`;
+}
+
+async function loadUploadedImage(id: string): Promise<StoredImageRecord | null> {
+  if (!IMAGE_ID_REGEX.test(id)) return null;
+
+  const cached = uploadedImageCache.get(id);
+  if (cached) return cached;
+
+  const diskPath = resolveConfinedImagePath(id);
+  if (diskPath) {
+    try {
+      if (fs.existsSync(diskPath)) {
+        const parsed = JSON.parse(fs.readFileSync(diskPath, 'utf-8')) as Partial<StoredImageRecord>;
+        if (parsed.mime && typeof parsed.data === 'string' && parsed.data.length > 0) {
+          const rec: StoredImageRecord = { mime: parsed.mime, data: parsed.data };
+          cacheUploadedImage(id, rec);
+          return rec;
+        }
+      }
+    } catch {
+      // Fallback to Redis below
+    }
+  }
+
+  const redis = getRedisCredentials();
+  if (redis) {
+    try {
+      const res = await fetch(
+        `${redis.url}/get/${encodeURIComponent(`${REDIS_IMAGE_PREFIX}${id}`)}`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${redis.token}` },
+          cache: 'no-store',
+        }
+      );
+      if (res.ok) {
+        const payload = (await res.json()) as { result?: string | null };
+        if (typeof payload.result === 'string' && payload.result.trim()) {
+          const parsed = JSON.parse(payload.result) as Partial<StoredImageRecord>;
+          if (parsed.mime && typeof parsed.data === 'string' && parsed.data.length > 0) {
+            const rec: StoredImageRecord = { mime: parsed.mime, data: parsed.data };
+            cacheUploadedImage(id, rec);
+            return rec;
+          }
+        }
+      }
+    } catch {
+      // Ignore transient lookup error
+    }
+  }
+
+  return null;
+}
+
 // Validation helpers
 function isSafeImageUrl(val: string): boolean {
   const trimmed = val.trim();
-  if (!trimmed || trimmed.length > 400_000) return false;
+  if (!trimmed || trimmed.length > 900_000) return false;
   if (trimmed.startsWith('/assets/')) return true;
+  if (/^\/api\/images\/[a-zA-Z0-9_-]{6,80}$/.test(trimmed)) return true;
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) return true;
   try {
     const parsed = new URL(trimmed);
@@ -1201,14 +1423,24 @@ async function requireAdmin(
     const header = req.headers.authorization || '';
     const match = header.match(/^Bearer\s+(.+)$/i);
     const bearerToken = match ? match[1].trim() : '';
+    const cookieToken = !bearerToken ? parseCookieValue(req, ADMIN_SESSION_COOKIE) : '';
 
-    if (!bearerToken) {
+    if (!bearerToken && !cookieToken) {
       res.status(401).json({ error: 'Authentication required. Please sign in with your Admin Key.' });
       return;
     }
 
-    const payload = verifySignedToken(bearerToken);
+    if (!bearerToken && cookieToken && !verifyCookieCsrf(req)) {
+      res.status(403).json({ error: 'Cross-site request blocked. Please reload and try again.' });
+      return;
+    }
+
+    const activeToken = bearerToken || cookieToken;
+    const payload = verifySignedToken(activeToken);
     if (!payload) {
+      if (cookieToken) {
+        clearAdminSessionCookie(req, res);
+      }
       res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
       return;
     }
@@ -1217,10 +1449,12 @@ async function requireAdmin(
     if (payload.role === 'sub') {
       const activeSub = storeDb.subAdmins.find((sa) => sa.id === payload.subAdminId);
       if (!activeSub) {
+        if (cookieToken) clearAdminSessionCookie(req, res);
         res.status(401).json({ error: 'Your Sub-Admin access has been revoked.' });
         return;
       }
       if (activeSub.active === false) {
+        if (cookieToken) clearAdminSessionCookie(req, res);
         res.status(401).json({ error: 'Your Sub-Admin account is currently inactive.' });
         return;
       }
@@ -1314,11 +1548,26 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
   const app = express();
 
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   // =========================================================================
   // PUBLIC STOREFRONT & VERIFICATION ROUTES
   // =========================================================================
+
+  // Permanent Uploaded Product Image Endpoint (Immutable Cache, Safe MIME Only)
+  app.get('/api/images/:id', async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const record = await loadUploadedImage(id);
+    if (!record) {
+      res.status(404).send('Image not found');
+      return;
+    }
+    const buf = Buffer.from(record.data, 'base64');
+    res.setHeader('Content-Type', record.mime);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(buf);
+  });
 
   app.get('/api/health', async (_req, res) => {
     await ensureStoreLoaded(false);
@@ -1935,16 +2184,61 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
 
   app.get('/api/admin/status', async (_req, res) => {
     await ensureStoreLoaded(true);
+    const storageMode = getStorageMode();
+    const configured = isAdminKeyConfigured();
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       mainAdminAuthMode: 'key',
-      adminKeyConfigured: isAdminKeyConfigured(),
+      adminKeyConfigured: configured,
+      canClaimKey: !configured && storageMode !== 'ephemeral_vercel',
       adminKeyManagedByEnv: Boolean(getEnvAdminKey()),
-      storageMode: getStorageMode(),
+      storageMode,
     });
   });
 
-  // One-time Main Admin Key setup (only active when neither ADMIN_KEY env nor claimed hash exists yet)
+  // Silent session restore from HttpOnly cookie (returns HTTP 200 even when logged out — zero noisy 401s)
+  app.get('/api/admin/session', async (req, res) => {
+    await ensureStoreLoaded(true);
+    res.setHeader('Cache-Control', 'no-store');
+
+    const cookieToken = parseCookieValue(req, ADMIN_SESSION_COOKIE);
+    if (!cookieToken) {
+      res.json({ authenticated: false, session: null });
+      return;
+    }
+
+    const payload = verifySignedToken(cookieToken);
+    if (!payload) {
+      clearAdminSessionCookie(req, res);
+      res.json({ authenticated: false, session: null });
+      return;
+    }
+
+    if (payload.role === 'sub') {
+      const activeSub = storeDb.subAdmins.find((sa) => sa.id === payload.subAdminId);
+      if (!activeSub || activeSub.active === false) {
+        clearAdminSessionCookie(req, res);
+        res.json({ authenticated: false, session: null });
+        return;
+      }
+      payload.permissions = normalizeSubAdminPermissions(activeSub.permissions);
+    }
+
+    res.json({
+      authenticated: true,
+      token: cookieToken,
+      session: {
+        role: payload.role,
+        username: payload.username,
+        label: payload.label,
+        subAdminId: payload.subAdminId,
+        permissions: payload.permissions,
+        loggedInAt: new Date(payload.iat).toISOString(),
+      },
+    });
+  });
+
+  // One-time Main Admin Key setup (strictly locked once claimed, when ADMIN_KEY env is set, or on ephemeral Vercel)
   app.post('/api/admin/claim-key', async (req, res) => {
     const ip = getClientIp(req);
     if (!checkRateLimit(`admin_claim:${ip}`, 10, 10 * 60 * 1000)) {
@@ -1955,7 +2249,15 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     await ensureStoreLoaded(true);
     if (isAdminKeyConfigured()) {
       res.status(409).json({
-        error: 'Main Admin Key is already set. Please sign in with your Admin Key.',
+        error: 'Main Admin Key pehle se set hai. Sirf apni Admin Key se login karein.',
+      });
+      return;
+    }
+
+    if (getStorageMode() === 'ephemeral_vercel') {
+      res.status(403).json({
+        error:
+          'Security lock: Vercel pe permanent Admin Key ke liye Vercel Settings → Environment Variables me ADMIN_KEY add karein (aur Storage me Upstash Redis connect karein) taake koi aur Admin Key reset na kar sake.',
       });
       return;
     }
@@ -1975,6 +2277,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       username: 'Main Admin',
       label: 'Main Admin',
     });
+    setAdminSessionCookie(req, res, token);
 
     res.status(201).json({
       token,
@@ -1998,9 +2301,12 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     await ensureStoreLoaded(true);
 
     if (!isAdminKeyConfigured()) {
+      const ephemeral = getStorageMode() === 'ephemeral_vercel';
       res.status(400).json({
-        error: 'Admin Key abhi set nahi hui. Pehle apni Admin Key set karein.',
-        needsSetup: true,
+        error: ephemeral
+          ? 'Vercel Settings → Environment Variables me ADMIN_KEY set karein taake aapki Admin Key hamesha lock rahe.'
+          : 'Admin Key abhi set nahi hui. Pehle apni Admin Key set karein.',
+        needsSetup: !ephemeral,
       });
       return;
     }
@@ -2022,6 +2328,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       username: 'Main Admin',
       label: 'Main Admin',
     });
+    setAdminSessionCookie(req, res, token);
 
     res.json({
       token,
@@ -2082,15 +2389,17 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       return;
     }
 
-    const match = storeDb.subAdmins.find((sa) => sa.username.toLowerCase() === username);
+    const match = storeDb.subAdmins.find(
+      (sa) => sa.username.trim().toLowerCase() === username
+    );
     if (!match || !verifyHashedSecret(password, match.passwordHash)) {
-      res.status(401).json({ error: 'Invalid Sub-Admin username or password.' });
+      res.status(401).json({ error: 'Sub-Admin username ya password ghalat hai.' });
       return;
     }
 
     if (match.active === false) {
       res.status(403).json({
-        error: 'Your Sub-Admin account is currently Inactive. Please contact the Super Admin.',
+        error: 'Your Sub-Admin account is currently Inactive. Please contact the Main Admin.',
       });
       return;
     }
@@ -2103,6 +2412,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       subAdminId: match.id,
       permissions: perms,
     });
+    setAdminSessionCookie(req, res, token);
 
     res.json({
       token,
@@ -2121,6 +2431,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     if (req.adminSession) {
       revokedTokens.set(req.adminSession.jti, req.adminSession.exp);
     }
+    clearAdminSessionCookie(req, res);
     res.json({ ok: true });
   });
 
@@ -2131,8 +2442,6 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
         role: s.role,
         username: s.username,
         label: s.label,
-        firebaseUid: s.firebaseUid,
-        email: s.email,
         subAdminId: s.subAdminId,
         permissions: s.permissions,
         loggedInAt: new Date(s.iat).toISOString(),
@@ -2178,13 +2487,23 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       return;
     }
 
+    let persistedImageUrl = image;
+    try {
+      persistedImageUrl = await persistUploadedDataUrl(image);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Uploaded image could not be saved.',
+      });
+      return;
+    }
+
     const created: ProductRecord = {
       id: `vynoir-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
       name,
       price,
       category,
       size,
-      image,
+      image: persistedImageUrl,
       description,
       notes: notes || undefined,
       longevity,
@@ -2239,13 +2558,23 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
         return;
       }
 
+      let persistedImageUrl = image;
+      try {
+        persistedImageUrl = await persistUploadedDataUrl(image);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Uploaded image could not be saved.',
+        });
+        return;
+      }
+
       const updated: ProductRecord = {
         ...existing,
         name,
         price,
         category,
         size,
-        image,
+        image: persistedImageUrl,
         description,
         notes: notes || undefined,
         longevity,

@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   Image as ImageIcon,
+  KeyRound,
   Lock,
   LogOut,
   Megaphone,
@@ -227,7 +228,7 @@ export function AdminDashboard({
   const [confirmNewKeyInput, setConfirmNewKeyInput] = useState('');
   const [changingAdminKey, setChangingAdminKey] = useState(false);
 
-  // Sub-Admin Creation State (Username, Hashed Password, Permissions, Active/Inactive — NO Firebase Auth)
+  // Sub-Admin Creation & Password Reset State (Username, Hashed Password, Permissions, Active/Inactive)
   const [newSubUsername, setNewSubUsername] = useState('');
   const [newSubPassword, setNewSubPassword] = useState('');
   const [showNewSubPassword, setShowNewSubPassword] = useState(false);
@@ -238,6 +239,9 @@ export function AdminDashboard({
   const [newSubActive, setNewSubActive] = useState(true);
   const [creatingSubAdmin, setCreatingSubAdmin] = useState(false);
   const [updatingSubId, setUpdatingSubId] = useState<string | null>(null);
+  const [resettingSubId, setResettingSubId] = useState<string | null>(null);
+  const [resetSubPasswordInput, setResetSubPasswordInput] = useState('');
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   useEffect(() => {
     if (isMainAdmin) return;
@@ -311,29 +315,88 @@ export function AdminDashboard({
     setShowProductForm(true);
   };
 
-  const handleImageFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
+  const optimizeImageFile = (file: File): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const objectUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 900;
+          let width = img.naturalWidth || img.width;
+          let height = img.naturalHeight || img.height;
+          if (width > maxDim || height > maxDim) {
+            if (width >= height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, width);
+          canvas.height = Math.max(1, height);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Image optimizer unavailable.'));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+          // Try WebP first (best quality-to-size), fallback to JPEG
+          let dataUrl = canvas.toDataURL('image/webp', 0.84);
+          if (!dataUrl.startsWith('data:image/webp') || dataUrl.length > 360_000) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+          }
+          if (dataUrl.length > 420_000) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+          }
+          resolve(dataUrl);
+        } catch (err) {
+          reject(err);
+        } finally {
+          URL.revokeObjectURL(objectUrl);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('Could not decode this image file. Please try a JPG, PNG, or WebP photo.'));
+      };
+      img.src = objectUrl;
+    });
+  };
+
+  const handleImageFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     if (!file.type.startsWith('image/')) {
       onNotify('error', 'Invalid file type', 'Please select a PNG, JPG, or WebP image.');
       return;
     }
-    if (file.size > 260 * 1024) {
-      onNotify(
-        'error',
-        'Image too large for cloud sync',
-        'Please upload an image under 260 KB or paste an image URL.'
-      );
+    if (file.size > 15 * 1024 * 1024) {
+      onNotify('error', 'Image too large', 'Please choose an image smaller than 15 MB.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setProdImage(reader.result);
-        onNotify('success', 'Image loaded', 'Preview updated in the product editor.');
-      }
-    };
-    reader.readAsDataURL(file);
+
+    setUploadingImage(true);
+    try {
+      const optimizedDataUrl = await optimizeImageFile(file);
+      setProdImage(optimizedDataUrl);
+      onNotify(
+        'success',
+        'Photo ready to save',
+        'Optimized automatically — click Save Changes / Publish to store permanently.'
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        'Could not process image',
+        err instanceof Error ? err.message : 'Please try another photo.'
+      );
+    } finally {
+      setUploadingImage(false);
+    }
   };
 
   const handleSaveProduct = async (e: FormEvent) => {
@@ -361,8 +424,8 @@ export function AdminDashboard({
     }
 
     const finalImage = prodImage.trim() || VYNOIR_BOTTLE_PATH;
-    if (finalImage.length > 390000) {
-      onNotify('error', 'Image data too large', 'Use a shorter image URL or smaller image file.');
+    if (finalImage.length > 850_000) {
+      onNotify('error', 'Image data too large', 'Please re-upload the image or paste a direct image URL.');
       return;
     }
 
@@ -805,8 +868,8 @@ export function AdminDashboard({
                       <p className="mt-0.5 flex items-center gap-1.5 text-xs text-[#9D968B]">
                         <Cloud className="h-3.5 w-3.5 text-[#C9A45C]" />
                         <span>
-                          Every price change saves to Firebase Cloud and shows live to all users on
-                          every device.
+                          Every price &amp; photo update saves to server storage and shows live to
+                          all users on every device.
                         </span>
                       </p>
                     </div>
@@ -981,13 +1044,16 @@ export function AdminDashboard({
                                 <ImageIcon className="h-3.5 w-3.5" />
                                 <span>Use VYNOIR Signature Photo</span>
                               </button>
-                              <label className="inline-flex items-center gap-1.5 border border-[#2A261F] px-3 py-1.5 text-xs text-[#CFC8BC] transition-colors hover:border-[#C9A45C] hover:text-[#E2C587] cursor-pointer">
+                              <label className="inline-flex items-center gap-1.5 border border-[#C9A45C]/45 bg-[#C9A45C]/10 px-3 py-1.5 text-xs text-[#E2C587] transition-colors hover:bg-[#C9A45C] hover:text-[#060607] cursor-pointer">
                                 <Upload className="h-3.5 w-3.5" />
-                                <span>Upload Image (&lt;260KB)</span>
+                                <span>
+                                  {uploadingImage ? 'Optimizing Photo...' : 'Upload Photo (Any Size)'}
+                                </span>
                                 <input
                                   type="file"
                                   accept="image/*"
-                                  onChange={handleImageFileUpload}
+                                  disabled={uploadingImage}
+                                  onChange={(ev) => void handleImageFileUpload(ev)}
                                   className="sr-only"
                                 />
                               </label>
@@ -1158,7 +1224,7 @@ export function AdminDashboard({
                 <AdminAdsPanel adConfig={adConfig} onSaveAdConfig={onUpdateAdConfig} />
               )}
 
-              {/* TAB 3: SUB-ADMIN MANAGEMENT (SUPER ADMIN ONLY · FIRESTORE subAdmins + HASHED PASSWORDS) */}
+              {/* TAB 3: SUB-ADMIN MANAGEMENT (MAIN ADMIN ONLY · SALTED HASHED PASSWORDS) */}
               {activeTab === 'subadmins' && isMainAdmin && (
                 <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
                   <div className="lg:col-span-5">
@@ -1170,10 +1236,9 @@ export function AdminDashboard({
                         Create Sub-Admin Login
                       </h3>
                       <p className="mt-1 text-xs leading-relaxed text-[#9D968B]">
-                        Saved to Firestore <code className="text-[#E2C587]">subAdmins</code> with
-                        a cryptographic salted <code className="text-[#E2C587]">scrypt</code>{' '}
-                        password hash (never plain text). No Firebase or Google account needed for
-                        Sub-Admins.
+                        Saved on server with a salted cryptographic password hash (never plain
+                        text). Sub-Admins log in from any device with just their Username &amp;
+                        Password.
                       </p>
 
                       <div className="mt-5 space-y-4">
@@ -1297,7 +1362,7 @@ export function AdminDashboard({
                           <Plus className="h-4 w-4" />
                           <span>
                             {creatingSubAdmin
-                              ? 'Hashing & Saving to Firestore...'
+                              ? 'Creating Sub-Admin...'
                               : 'Create Sub-Admin Account'}
                           </span>
                         </button>
@@ -1345,11 +1410,12 @@ export function AdminDashboard({
                                 ? window.location.origin
                                 : 'https://vynoir.store';
                             const subLoginUrl = `${origin}/admin?mode=sub`;
-                            const inviteText = `Assalam-o-Alaikum ${sa.label}! Your VYNOIR Perfume Sub-Admin login is ready.\n\nOpen this link on any phone or laptop:\n${subLoginUrl}\n\nUsername: ${sa.username}\n(Use the password shared with you — no Firebase/Google account needed.)`;
+                            const inviteText = `Assalam-o-Alaikum ${sa.label}! Your VYNOIR Perfume Sub-Admin login is ready.\n\nOpen this link on any phone or laptop:\n${subLoginUrl}\n\nUsername: ${sa.username}\n(Use the password shared with you to log in from any device.)`;
                             const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(
                               inviteText
                             )}`;
                             const isBusy = updatingSubId === sa.id;
+                            const isResettingThis = resettingSubId === sa.id;
 
                             return (
                               <div key={sa.id} className="space-y-3.5 px-6 py-4">
@@ -1373,8 +1439,7 @@ export function AdminDashboard({
                                       @{sa.username}
                                     </p>
                                     <p className="mt-0.5 text-[11px] text-[#7D776D]">
-                                      Firestore <code className="text-[#9D968B]">subAdmins</code> ·
-                                      Salted Hash · Added{' '}
+                                      Server Account · Salted Hash · Added{' '}
                                       {new Date(sa.createdAt).toLocaleDateString('en-PK')}
                                     </p>
                                   </div>
@@ -1392,6 +1457,24 @@ export function AdminDashboard({
                                     >
                                       <Power className="h-3.5 w-3.5" />
                                       <span>{sa.active ? 'Set Inactive' : 'Set Active'}</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => {
+                                        if (isResettingThis) {
+                                          setResettingSubId(null);
+                                          setResetSubPasswordInput('');
+                                        } else {
+                                          setResettingSubId(sa.id);
+                                          setResetSubPasswordInput('');
+                                        }
+                                      }}
+                                      className="inline-flex min-h-[34px] items-center gap-1.5 border border-[#2A261F] px-2.5 py-1.5 text-xs text-[#CFC8BC] transition-colors hover:border-[#C9A45C] hover:text-[#E2C587] cursor-pointer disabled:opacity-50"
+                                    >
+                                      <KeyRound className="h-3.5 w-3.5" />
+                                      <span>Reset Password</span>
                                     </button>
 
                                     <button
@@ -1434,6 +1517,60 @@ export function AdminDashboard({
                                     </button>
                                   </div>
                                 </div>
+
+                                {isResettingThis && (
+                                  <form
+                                    onSubmit={async (ev) => {
+                                      ev.preventDefault();
+                                      const nextPass = resetSubPasswordInput.trim();
+                                      if (nextPass.length < 6) {
+                                        onNotify(
+                                          'error',
+                                          'Password too short',
+                                          'Password kam az kam 6 characters ka hona chahiye.'
+                                        );
+                                        return;
+                                      }
+                                      setUpdatingSubId(sa.id);
+                                      try {
+                                        await onUpdateSubAdmin(sa.id, { newPassword: nextPass });
+                                        setResettingSubId(null);
+                                        setResetSubPasswordInput('');
+                                      } finally {
+                                        setUpdatingSubId(null);
+                                      }
+                                    }}
+                                    className="flex flex-wrap items-center gap-2 border border-[#26231D] bg-[#08080A] p-3"
+                                  >
+                                    <input
+                                      type="text"
+                                      required
+                                      minLength={6}
+                                      maxLength={100}
+                                      value={resetSubPasswordInput}
+                                      onChange={(ev) => setResetSubPasswordInput(ev.target.value)}
+                                      placeholder={`New password for @${sa.username} (min 6 chars)`}
+                                      className="min-h-[36px] flex-1 border border-[#26231D] bg-[#0D0D10] px-3 py-1.5 text-xs text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                                    />
+                                    <button
+                                      type="submit"
+                                      disabled={isBusy}
+                                      className="min-h-[36px] bg-[#C9A45C] px-3.5 py-1.5 text-xs font-semibold text-[#060607] hover:bg-[#E2C587] disabled:opacity-50 cursor-pointer"
+                                    >
+                                      Save Password
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setResettingSubId(null);
+                                        setResetSubPasswordInput('');
+                                      }}
+                                      className="min-h-[36px] border border-[#26231D] px-3 py-1.5 text-xs text-[#9D968B] hover:text-[#F5F1E8] cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </form>
+                                )}
 
                                 {/* Live Permission Switches */}
                                 <div className="flex flex-wrap items-center gap-2 border-t border-[#181612] pt-2.5">

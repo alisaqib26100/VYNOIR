@@ -209,6 +209,36 @@ export default function App() {
     adminTokenRef.current = adminToken;
   }, [adminToken]);
 
+  // Silently restore 30-day HttpOnly Admin/Sub-Admin session on page load so owner doesn't re-enter Admin Key
+  useEffect(() => {
+    let active = true;
+    const restoreSession = async () => {
+      try {
+        const res = await fetch('/api/admin/session', {
+          cache: 'no-store',
+          credentials: 'include',
+        });
+        if (!res.ok || !active) return;
+        const data = (await res.json().catch(() => ({}))) as {
+          authenticated?: boolean;
+          token?: string;
+          session?: AdminSession | null;
+        };
+        if (active && data.authenticated && data.token && data.session) {
+          adminTokenRef.current = data.token;
+          setAdminToken(data.token);
+          setAdminSession(data.session);
+        }
+      } catch {
+        // Offline or not logged in
+      }
+    };
+    void restoreSession();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Listen for direct /admin or #admin URL changes
   useEffect(() => {
     const handleUrlAdminTrigger = () => {
@@ -238,8 +268,10 @@ export default function App() {
       try {
         const res = await fetch(url, {
           ...options,
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
             Authorization: `Bearer ${token}`,
             ...(options.headers as Record<string, string> | undefined),
           },
@@ -956,7 +988,11 @@ export default function App() {
     if (activeToken) {
       await fetch('/api/admin/logout', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${activeToken}` },
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${activeToken}`,
+        },
       }).catch(() => undefined);
     }
     adminTokenRef.current = null;

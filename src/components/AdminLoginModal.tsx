@@ -30,6 +30,7 @@ export function AdminLoginModal({
   // Main Admin Key State
   const [checkingStatus, setCheckingStatus] = useState(true);
   const [adminKeyConfigured, setAdminKeyConfigured] = useState(true);
+  const [canClaimKey, setCanClaimKey] = useState(false);
   const [adminKey, setAdminKey] = useState('');
   const [confirmAdminKey, setConfirmAdminKey] = useState('');
   const [showAdminKey, setShowAdminKey] = useState(false);
@@ -50,13 +51,18 @@ export function AdminLoginModal({
     let active = true;
     const loadStatus = async () => {
       try {
-        const res = await fetch('/api/admin/status', { cache: 'no-store' });
+        const res = await fetch('/api/admin/status', {
+          cache: 'no-store',
+          credentials: 'include',
+        });
         if (!res.ok) return;
         const data = (await res.json().catch(() => ({}))) as {
           adminKeyConfigured?: boolean;
+          canClaimKey?: boolean;
         };
         if (active && typeof data.adminKeyConfigured === 'boolean') {
           setAdminKeyConfigured(data.adminKeyConfigured);
+          setCanClaimKey(Boolean(data.canClaimKey));
         }
       } catch {
         // Default to standard Admin Key login input
@@ -98,7 +104,11 @@ export function AdminLoginModal({
       const endpoint = adminKeyConfigured ? '/api/admin/login' : '/api/admin/claim-key';
       const response = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify({ adminKey: cleanKey }),
       });
 
@@ -156,7 +166,11 @@ export function AdminLoginModal({
     try {
       const response = await fetch('/api/admin/login/sub', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify({
           username: cleanUsername,
           password: subPassword,
@@ -279,6 +293,31 @@ export function AdminLoginModal({
             <div className="mt-8 flex items-center justify-center gap-2.5 py-8 text-xs text-[#9D968B]">
               <Loader2 className="h-4 w-4 animate-spin text-[#C9A45C]" />
               <span>Loading Admin Gate...</span>
+            </div>
+          ) : !adminKeyConfigured && !canClaimKey ? (
+            <div className="mt-5 space-y-4">
+              <div className="flex items-start gap-3 border border-[#C9A45C]/45 bg-[#14110B] p-4 text-xs leading-relaxed text-[#E2C587]">
+                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#C9A45C]" />
+                <div className="space-y-2">
+                  <p className="font-semibold text-[#F5F1E8]">
+                    Permanent Admin Lock Required (Vercel Hosting)
+                  </p>
+                  <p className="text-[#CFC8BC]">
+                    Security ke liye open setup band rakha gaya hai taake koi aur aapki Admin Key
+                    reset na kar sake. Ek baar Vercel Dashboard me ye 2 cheezein add karein:
+                  </p>
+                  <ol className="list-decimal space-y-1 pl-4 text-[#CFC8BC]">
+                    <li>
+                      Vercel → Settings → Environment Variables me{' '}
+                      <code className="text-[#E2C587]">ADMIN_KEY</code> set karein (e.g. apni permanent key) aur Redeploy karein.
+                    </li>
+                    <li>
+                      Vercel → Storage me free <strong className="text-[#F5F1E8]">Upstash Redis</strong>{' '}
+                      connect karein taake photos aur Sub-Admins hamesha save rahein.
+                    </li>
+                  </ol>
+                </div>
+              </div>
             </div>
           ) : (
             <form onSubmit={handleMainAdminSubmit} className="mt-5 space-y-4">

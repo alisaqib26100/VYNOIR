@@ -13,6 +13,7 @@ import { ChatThreadSummary } from '../types';
 interface AdminMessagesPanelProps {
   threads: ChatThreadSummary[];
   loading: boolean;
+  canDelete?: boolean;
   onRefresh: () => Promise<void> | void;
   onMarkThreadRead: (customerId: string) => Promise<void> | void;
   onReplyMessage: (customerId: string, text: string) => Promise<boolean>;
@@ -35,6 +36,7 @@ function formatTime(iso: string): string {
 export function AdminMessagesPanel({
   threads,
   loading,
+  canDelete = true,
   onRefresh,
   onMarkThreadRead,
   onReplyMessage,
@@ -222,36 +224,37 @@ export function AdminMessagesPanel({
                     </div>
                   </div>
 
-                  {confirmDeleteId === selectedThread.customerId ? (
-                    <div className="flex items-center gap-2">
+                  {canDelete &&
+                    (confirmDeleteId === selectedThread.customerId ? (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onDeleteThread(selectedThread.customerId);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="border border-rose-500/60 bg-rose-950/50 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-900/60 cursor-pointer"
+                        >
+                          Confirm Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="border border-[#2A261F] px-3 py-1.5 text-xs text-[#9D968B] hover:text-[#F5F1E8] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
                       <button
                         type="button"
-                        onClick={async () => {
-                          await onDeleteThread(selectedThread.customerId);
-                          setConfirmDeleteId(null);
-                        }}
-                        className="border border-rose-500/60 bg-rose-950/50 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-900/60 cursor-pointer"
+                        onClick={() => setConfirmDeleteId(selectedThread.customerId)}
+                        className="inline-flex items-center gap-1.5 border border-[#26231D] px-3 py-1.5 text-xs text-[#9D968B] transition-colors hover:border-rose-500/50 hover:text-rose-300 cursor-pointer"
                       >
-                        Confirm Delete
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Delete Chat</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="border border-[#2A261F] px-3 py-1.5 text-xs text-[#9D968B] hover:text-[#F5F1E8] cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(selectedThread.customerId)}
-                      className="inline-flex items-center gap-1.5 border border-[#26231D] px-3 py-1.5 text-xs text-[#9D968B] transition-colors hover:border-rose-500/50 hover:text-rose-300 cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Delete Chat</span>
-                    </button>
-                  )}
+                    ))}
                 </div>
 
                 {/* Messages History */}

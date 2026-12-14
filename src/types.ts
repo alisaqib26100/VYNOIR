@@ -17,18 +17,31 @@ export interface CartItem {
   quantity: number;
 }
 
+export interface SubAdminPermissions {
+  manageProducts: boolean;
+  viewOrders: boolean;
+  viewMessages: boolean;
+  viewAnalytics: boolean;
+}
+
 export interface SubAdmin {
   id: string;
   username: string;
   label: string;
+  permissions: SubAdminPermissions;
+  active: boolean;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface AdminSession {
   role: 'main' | 'sub';
   username: string;
   label?: string;
+  firebaseUid?: string;
+  email?: string;
   subAdminId?: string;
+  permissions?: SubAdminPermissions;
   loggedInAt: string;
 }
 

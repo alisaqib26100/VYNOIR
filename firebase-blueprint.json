@@ -1,0 +1,197 @@
+{
+  "entities": {
+    "SuperAdminConfig": {
+      "title": "SuperAdminConfig",
+      "description": "Immutable binding of the sole VYNOIR Super Admin Firebase UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the Super Admin."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Verified email of the Super Admin."
+        },
+        "boundAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the Super Admin UID was locked."
+        }
+      },
+      "required": ["uid", "email", "boundAt"]
+    },
+    "SubAdmin": {
+      "title": "SubAdmin",
+      "description": "Non-Firebase Sub-Admin account with salted scrypt password hash, granular permissions, and active/inactive toggle.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9._-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 60,
+          "maxLength": 256,
+          "pattern": "^[a-f0-9]{32}:[a-f0-9]{128}$",
+          "description": "Salted cryptographic scrypt password hash (never plain text)."
+        },
+        "permissions": {
+          "type": "object",
+          "description": "Granular feature permission flags (manageProducts, viewOrders, viewMessages, viewAnalytics)."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the Sub-Admin account is currently active."
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Super Admin Firebase UID who created this Sub-Admin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "username",
+        "label",
+        "passwordHash",
+        "permissions",
+        "active",
+        "addedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Perfume catalog item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "price": { "type": "number" },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "size": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "image": { "type": "string", "minLength": 1, "maxLength": 400000 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "longevity": { "type": "string", "maxLength": 60 },
+        "imageTone": { "type": "string", "enum": ["royale", "noir", "amber", "musk", "neutral"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["id", "name", "price", "category", "size", "image", "description", "createdAt", "updatedAt", "updatedBy"]
+    },
+    "StoreConfig": {
+      "title": "StoreConfig",
+      "description": "Public storefront contact and bank transfer configuration.",
+      "type": "object",
+      "properties": {
+        "whatsappNumber": { "type": "string", "minLength": 8, "maxLength": 30 },
+        "bankName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "bankAccountTitle": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "bankAccountNumber": { "type": "string", "minLength": 4, "maxLength": 60 },
+        "walletName": { "type": "string", "maxLength": 60 },
+        "walletNumber": { "type": "string", "maxLength": 40 },
+        "instagramHandle": { "type": "string", "maxLength": 200 },
+        "email": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["whatsappNumber", "bankName", "bankAccountTitle", "bankAccountNumber", "instagramHandle", "email", "city", "updatedAt", "updatedBy"]
+    },
+    "AdConfig": {
+      "title": "AdConfig",
+      "description": "Storefront ad network configuration.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "showSlotGuides": { "type": "boolean" },
+        "adsenseClientId": { "type": "string", "maxLength": 80 },
+        "adsTxt": { "type": "string", "maxLength": 5000 },
+        "headCode": { "type": "string", "maxLength": 15000 },
+        "bodyCode": { "type": "string", "maxLength": 15000 },
+        "slots": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["enabled", "showSlotGuides", "adsenseClientId", "adsTxt", "headCode", "bodyCode", "slots", "updatedAt", "updatedBy"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Verified customer review.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "author": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "role": { "type": "string", "maxLength": 80 },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "date": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "verified": { "type": "boolean" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "author", "city", "role", "productName", "rating", "comment", "date", "verified", "authorUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/superAdmin/{configId}": {
+      "schema": { "$ref": "#/entities/SuperAdminConfig" },
+      "description": "Singleton Super Admin UID lock document (/superAdmin/config)."
+    },
+    "/subAdmins/{subAdminId}": {
+      "schema": { "$ref": "#/entities/SubAdmin" },
+      "description": "Non-Firebase Sub-Admin accounts storing username, salted scrypt passwordHash, permissions, and active status. Strictly Super Admin read/write only."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Public storefront perfume catalog."
+    },
+    "/storeConfig/{configId}": {
+      "schema": { "$ref": "#/entities/StoreConfig" },
+      "description": "Storefront public contact and payment settings."
+    },
+    "/adConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AdConfig" },
+      "description": "Storefront ad configuration."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Customer product reviews."
+    }
+  }
+}

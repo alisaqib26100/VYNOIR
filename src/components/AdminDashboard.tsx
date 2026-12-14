@@ -7,15 +7,17 @@ import {
   Eye,
   EyeOff,
   Image as ImageIcon,
-  KeyRound,
+  Lock,
   LogOut,
   Megaphone,
   MessageSquare,
   Package,
   Pencil,
   Plus,
+  Power,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Tag,
   Trash2,
   Upload,
@@ -34,6 +36,7 @@ import {
   Product,
   StoreSettings,
   SubAdmin,
+  SubAdminPermissions,
 } from '../types';
 import { AdminAdsPanel } from './AdminAdsPanel';
 import { AdminAnalyticsPanel } from './AdminAnalyticsPanel';
@@ -71,11 +74,25 @@ interface AdminDashboardProps {
   onUpdateProduct: (product: Product) => Promise<void> | void;
   onSetAllProductsPrice: (price: number) => Promise<void> | void;
   onDeleteProduct: (productId: string) => Promise<void> | void;
-  onCreateSubAdmin: (username: string, password: string, label: string) => Promise<void> | void;
+  onCreateSubAdmin: (
+    username: string,
+    password: string,
+    label: string,
+    permissions: SubAdminPermissions,
+    active: boolean
+  ) => Promise<void> | void;
+  onUpdateSubAdmin: (
+    subAdminId: string,
+    updates: {
+      active?: boolean;
+      permissions?: SubAdminPermissions;
+      label?: string;
+      newPassword?: string;
+    }
+  ) => Promise<void> | void;
   onDeleteSubAdmin: (subAdminId: string) => Promise<void> | void;
   onUpdateSettings: (settings: StoreSettings) => Promise<void> | void;
   onUpdateAdConfig: (adConfig: AdConfig) => Promise<void> | void;
-  onChangeAdminKey: (currentKey: string, newKey: string) => Promise<boolean>;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -83,6 +100,45 @@ type AdminTab = 'products' | 'customers' | 'messages' | 'analytics' | 'ads' | 's
 
 const PRESET_CATEGORIES = ['Oud', 'Oriental', 'Amber', 'Fresh', 'Woody', 'Floral', 'Limited'];
 const PRESET_SIZES = ['30 ml', '50 ml', '100 ml', '150 ml'];
+
+const DEFAULT_NEW_SUB_PERMISSIONS: SubAdminPermissions = {
+  manageProducts: true,
+  viewOrders: false,
+  viewMessages: false,
+  viewAnalytics: false,
+};
+
+const SUB_ADMIN_PERMISSION_META: {
+  key: keyof SubAdminPermissions;
+  label: string;
+  shortLabel: string;
+  description: string;
+}[] = [
+  {
+    key: 'manageProducts',
+    label: 'Manage Products & Prices',
+    shortLabel: 'Products',
+    description: 'Add, edit, delete perfumes and adjust prices',
+  },
+  {
+    key: 'viewOrders',
+    label: 'View Customer Orders',
+    shortLabel: 'Orders',
+    description: 'View saved WhatsApp & bag orders (no delete)',
+  },
+  {
+    key: 'viewMessages',
+    label: 'Reply Customer Messages',
+    shortLabel: 'Messages',
+    description: 'Read & reply in private customer chat inbox',
+  },
+  {
+    key: 'viewAnalytics',
+    label: 'View Visits & Clicks',
+    shortLabel: 'Analytics',
+    description: 'View store traffic, product clicks & sources',
+  },
+];
 
 export function AdminDashboard({
   isOpen,
@@ -114,13 +170,20 @@ export function AdminDashboard({
   onSetAllProductsPrice,
   onDeleteProduct,
   onCreateSubAdmin,
+  onUpdateSubAdmin,
   onDeleteSubAdmin,
   onUpdateSettings,
   onUpdateAdConfig,
-  onChangeAdminKey,
   onNotify,
 }: AdminDashboardProps) {
   const isMainAdmin = session?.role === 'main';
+  const canManageProducts = isMainAdmin || Boolean(session?.permissions?.manageProducts);
+  const canViewMessages = isMainAdmin || Boolean(session?.permissions?.viewMessages);
+  const canViewAnalytics =
+    isMainAdmin ||
+    Boolean(session?.permissions?.viewAnalytics) ||
+    Boolean(session?.permissions?.viewOrders);
+  const hasAnySubPermission = canManageProducts || canViewMessages || canViewAnalytics;
   const [activeTab, setActiveTab] = useState<AdminTab>('products');
 
   // Product Form State
@@ -156,24 +219,30 @@ export function AdminDashboard({
   const [cityInput, setCityInput] = useState(settings.city);
   const [savingSettings, setSavingSettings] = useState(false);
 
-  // Sub-Admin Creation State (Username & Password — works from any device)
+  // Sub-Admin Creation State (Username, Hashed Password, Permissions, Active/Inactive — NO Firebase Auth)
   const [newSubUsername, setNewSubUsername] = useState('');
   const [newSubPassword, setNewSubPassword] = useState('');
   const [showNewSubPassword, setShowNewSubPassword] = useState(false);
   const [newSubLabel, setNewSubLabel] = useState('');
+  const [newSubPermissions, setNewSubPermissions] = useState<SubAdminPermissions>({
+    ...DEFAULT_NEW_SUB_PERMISSIONS,
+  });
+  const [newSubActive, setNewSubActive] = useState(true);
   const [creatingSubAdmin, setCreatingSubAdmin] = useState(false);
-
-  // Change Main Admin Key State
-  const [currentAdminKeyInput, setCurrentAdminKeyInput] = useState('');
-  const [newAdminKeyInput, setNewAdminKeyInput] = useState('');
-  const [confirmNewAdminKeyInput, setConfirmNewAdminKeyInput] = useState('');
-  const [changingAdminKey, setChangingAdminKey] = useState(false);
+  const [updatingSubId, setUpdatingSubId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isMainAdmin && activeTab !== 'products') {
-      setActiveTab('products');
+    if (isMainAdmin) return;
+    const isAllowed =
+      (activeTab === 'products' && canManageProducts) ||
+      (activeTab === 'messages' && canViewMessages) ||
+      (activeTab === 'analytics' && canViewAnalytics);
+    if (!isAllowed) {
+      if (canManageProducts) setActiveTab('products');
+      else if (canViewMessages) setActiveTab('messages');
+      else if (canViewAnalytics) setActiveTab('analytics');
     }
-  }, [isMainAdmin, activeTab]);
+  }, [isMainAdmin, activeTab, canManageProducts, canViewMessages, canViewAnalytics]);
 
   useEffect(() => {
     setWhatsappInput(settings.whatsappNumber);
@@ -360,8 +429,8 @@ export function AdminDashboard({
       );
       return;
     }
-    if (newSubPassword.length < 4 || newSubPassword.length > 100) {
-      onNotify('error', 'Password too short', 'Password must be at least 4 characters long.');
+    if (newSubPassword.length < 6 || newSubPassword.length > 100) {
+      onNotify('error', 'Password too short', 'Password must be at least 6 characters long.');
       return;
     }
     if (subAdmins.some((s) => s.username.toLowerCase() === cleanUsername)) {
@@ -371,42 +440,47 @@ export function AdminDashboard({
 
     setCreatingSubAdmin(true);
     try {
-      await onCreateSubAdmin(cleanUsername, newSubPassword, cleanLabel);
+      await onCreateSubAdmin(
+        cleanUsername,
+        newSubPassword,
+        cleanLabel,
+        newSubPermissions,
+        newSubActive
+      );
       setNewSubUsername('');
       setNewSubPassword('');
       setNewSubLabel('');
+      setNewSubPermissions({ ...DEFAULT_NEW_SUB_PERMISSIONS });
+      setNewSubActive(true);
       setShowNewSubPassword(false);
     } finally {
       setCreatingSubAdmin(false);
     }
   };
 
-  const handleChangeAdminKeySubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!isMainAdmin) return;
-    if (!currentAdminKeyInput.trim()) {
-      onNotify('error', 'Current key required', 'Enter your current Main Admin Key.');
-      return;
-    }
-    if (newAdminKeyInput.trim().length < 4) {
-      onNotify('error', 'New key too short', 'New Admin Key must be at least 4 characters.');
-      return;
-    }
-    if (newAdminKeyInput.trim() !== confirmNewAdminKeyInput.trim()) {
-      onNotify('error', 'Keys do not match', 'Confirm your new Admin Key in both fields.');
-      return;
-    }
-
-    setChangingAdminKey(true);
+  const handleToggleSubAdminActive = async (sa: SubAdmin) => {
+    setUpdatingSubId(sa.id);
     try {
-      const ok = await onChangeAdminKey(currentAdminKeyInput.trim(), newAdminKeyInput.trim());
-      if (ok) {
-        setCurrentAdminKeyInput('');
-        setNewAdminKeyInput('');
-        setConfirmNewAdminKeyInput('');
-      }
+      await onUpdateSubAdmin(sa.id, { active: !sa.active });
     } finally {
-      setChangingAdminKey(false);
+      setUpdatingSubId(null);
+    }
+  };
+
+  const handleToggleSubAdminPermission = async (
+    sa: SubAdmin,
+    permKey: keyof SubAdminPermissions
+  ) => {
+    setUpdatingSubId(sa.id);
+    try {
+      await onUpdateSubAdmin(sa.id, {
+        permissions: {
+          ...sa.permissions,
+          [permKey]: !sa.permissions[permKey],
+        },
+      });
+    } finally {
+      setUpdatingSubId(null);
     }
   };
 
@@ -493,8 +567,8 @@ export function AdminDashboard({
                   </h2>
                   <p className="text-xs text-[#9D968B]">
                     {isMainAdmin
-                      ? `Main Administrator · Admin Key Protected · Live Global Sync`
-                      : `Sub-Admin (${session.label || session.username} · @${session.username}) · Product Catalog Only`}
+                      ? `Super Admin · Firebase UID Verified (${session.firebaseUid?.slice(0, 10) || 'Protected'}…) · Full Access`
+                      : `Sub-Admin (${session.label || session.username} · @${session.username}) · Permission-Scoped Access`}
                   </p>
                 </div>
               </div>
@@ -521,82 +595,90 @@ export function AdminDashboard({
 
             {/* Navigation Tabs */}
             <div className="flex items-center gap-1 overflow-x-auto border-b border-[#1E1C17] bg-[#0B0B0E] px-5 py-2 sm:px-7">
-              <button
-                type="button"
-                onClick={() => setActiveTab('products')}
-                className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === 'products'
-                    ? 'bg-[#C9A45C] text-[#060607]'
-                    : 'text-[#9D968B] hover:text-[#F5F1E8]'
-                }`}
-              >
-                <Package className="h-3.5 w-3.5" />
-                <span>Products &amp; Prices ({products.length})</span>
-              </button>
+              {canManageProducts && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('products')}
+                  className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === 'products'
+                      ? 'bg-[#C9A45C] text-[#060607]'
+                      : 'text-[#9D968B] hover:text-[#F5F1E8]'
+                  }`}
+                >
+                  <Package className="h-3.5 w-3.5" />
+                  <span>Products &amp; Prices ({products.length})</span>
+                </button>
+              )}
+
+              {isMainAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('customers');
+                    void onRefreshCustomers();
+                  }}
+                  className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === 'customers'
+                      ? 'bg-[#C9A45C] text-[#060607]'
+                      : 'text-[#9D968B] hover:text-[#F5F1E8]'
+                  }`}
+                >
+                  <UserCheck className="h-3.5 w-3.5" />
+                  <span>Customers ({customersData?.totalCustomers ?? 0})</span>
+                </button>
+              )}
+
+              {canViewMessages && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('messages');
+                    void onRefreshMessages();
+                  }}
+                  className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === 'messages'
+                      ? 'bg-[#C9A45C] text-[#060607]'
+                      : 'text-[#9D968B] hover:text-[#F5F1E8]'
+                  }`}
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span>Messages ({chatThreads.length})</span>
+                  {totalUnreadMessages > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                        activeTab === 'messages'
+                          ? 'bg-[#060607] text-[#C9A45C]'
+                          : 'bg-[#C9A45C] text-[#060607]'
+                      }`}
+                    >
+                      {totalUnreadMessages}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {canViewAnalytics && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('analytics');
+                    void onRefreshAnalytics();
+                  }}
+                  className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === 'analytics'
+                      ? 'bg-[#C9A45C] text-[#060607]'
+                      : 'text-[#9D968B] hover:text-[#F5F1E8]'
+                  }`}
+                >
+                  <BarChart3 className="h-3.5 w-3.5" />
+                  <span>
+                    Visits &amp; Orders ({analyticsData?.analytics.totalVisits ?? 0})
+                  </span>
+                </button>
+              )}
 
               {isMainAdmin && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveTab('customers');
-                      void onRefreshCustomers();
-                    }}
-                    className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      activeTab === 'customers'
-                        ? 'bg-[#C9A45C] text-[#060607]'
-                        : 'text-[#9D968B] hover:text-[#F5F1E8]'
-                    }`}
-                  >
-                    <UserCheck className="h-3.5 w-3.5" />
-                    <span>Customers ({customersData?.totalCustomers ?? 0})</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveTab('messages');
-                      void onRefreshMessages();
-                    }}
-                    className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      activeTab === 'messages'
-                        ? 'bg-[#C9A45C] text-[#060607]'
-                        : 'text-[#9D968B] hover:text-[#F5F1E8]'
-                    }`}
-                  >
-                    <MessageSquare className="h-3.5 w-3.5" />
-                    <span>Messages ({chatThreads.length})</span>
-                    {totalUnreadMessages > 0 && (
-                      <span
-                        className={`px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
-                          activeTab === 'messages'
-                            ? 'bg-[#060607] text-[#C9A45C]'
-                            : 'bg-[#C9A45C] text-[#060607]'
-                        }`}
-                      >
-                        {totalUnreadMessages}
-                      </span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveTab('analytics');
-                      void onRefreshAnalytics();
-                    }}
-                    className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      activeTab === 'analytics'
-                        ? 'bg-[#C9A45C] text-[#060607]'
-                        : 'text-[#9D968B] hover:text-[#F5F1E8]'
-                    }`}
-                  >
-                    <BarChart3 className="h-3.5 w-3.5" />
-                    <span>
-                      Visits &amp; Clicks ({analyticsData?.analytics.totalVisits ?? 0})
-                    </span>
-                  </button>
-
                   <button
                     type="button"
                     onClick={() => setActiveTab('ads')}
@@ -632,8 +714,8 @@ export function AdminDashboard({
                         : 'text-[#9D968B] hover:text-[#F5F1E8]'
                     }`}
                   >
-                    <KeyRound className="h-3.5 w-3.5" />
-                    <span>WhatsApp, Bank &amp; Socials</span>
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>Security, Bank &amp; Socials</span>
                   </button>
                 </>
               )}
@@ -641,8 +723,21 @@ export function AdminDashboard({
 
             {/* Content Area */}
             <div className="flex-1 overflow-y-auto p-5 sm:p-7">
+              {!isMainAdmin && !hasAnySubPermission && (
+                <div className="mx-auto max-w-md border border-[#2A251D] bg-[#0F0F13] p-8 text-center">
+                  <Lock className="mx-auto h-8 w-8 text-[#C9A45C]" />
+                  <h3 className="mt-4 font-serif text-xl font-medium text-[#F5F1E8]">
+                    No Active Permissions Assigned
+                  </h3>
+                  <p className="mt-2 text-xs leading-relaxed text-[#9D968B]">
+                    Your Sub-Admin account (@{session.username}) currently has no modules enabled.
+                    Ask the Super Admin to enable permissions for your account.
+                  </p>
+                </div>
+              )}
+
               {/* TAB 1: PRODUCTS & GLOBAL PRICING */}
-              {activeTab === 'products' && (
+              {activeTab === 'products' && canManageProducts && (
                 <div className="space-y-6">
                   {!isMainAdmin && (
                     <div className="flex items-start gap-3 border border-[#2A251D] bg-[#111115] px-4 py-3 text-xs text-[#CFC8BC]">
@@ -1025,11 +1120,12 @@ export function AdminDashboard({
                 />
               )}
 
-              {/* TAB: PRIVATE CUSTOMER MESSAGES (MAIN ADMIN ONLY) */}
-              {activeTab === 'messages' && isMainAdmin && (
+              {/* TAB: PRIVATE CUSTOMER MESSAGES (SUPER ADMIN OR PERMITTED SUB-ADMIN) */}
+              {activeTab === 'messages' && canViewMessages && (
                 <AdminMessagesPanel
                   threads={chatThreads}
                   loading={loadingMessages}
+                  canDelete={isMainAdmin}
                   onRefresh={onRefreshMessages}
                   onMarkThreadRead={onMarkThreadRead}
                   onReplyMessage={onReplyCustomerMessage}
@@ -1037,11 +1133,12 @@ export function AdminDashboard({
                 />
               )}
 
-              {/* TAB: VISITS, CLICKS & CUSTOMER ORDERS (MAIN ADMIN ONLY) */}
-              {activeTab === 'analytics' && isMainAdmin && (
+              {/* TAB: VISITS, CLICKS & CUSTOMER ORDERS (SUPER ADMIN OR PERMITTED SUB-ADMIN) */}
+              {activeTab === 'analytics' && canViewAnalytics && (
                 <AdminAnalyticsPanel
                   data={analyticsData}
                   loading={loadingAnalytics}
+                  canManageDestructive={isMainAdmin}
                   onRefresh={onRefreshAnalytics}
                   onDeleteOrder={onDeleteCustomerOrder}
                   onResetAnalytics={onResetAnalytics}
@@ -1053,7 +1150,7 @@ export function AdminDashboard({
                 <AdminAdsPanel adConfig={adConfig} onSaveAdConfig={onUpdateAdConfig} />
               )}
 
-              {/* TAB 3: SUB-ADMIN MANAGEMENT (MAIN ADMIN ONLY) */}
+              {/* TAB 3: SUB-ADMIN MANAGEMENT (SUPER ADMIN ONLY · FIRESTORE subAdmins + HASHED PASSWORDS) */}
               {activeTab === 'subadmins' && isMainAdmin && (
                 <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
                   <div className="lg:col-span-5">
@@ -1065,9 +1162,10 @@ export function AdminDashboard({
                         Create Sub-Admin Login
                       </h3>
                       <p className="mt-1 text-xs leading-relaxed text-[#9D968B]">
-                        Set any username and password for your team member. They can sign in from
-                        any phone or laptop — no Google account required — to add, edit, or delete
-                        perfumes. Only Main Admin can edit Ads, WhatsApp, UBL Bank, or Sub-Admins.
+                        Saved to Firestore <code className="text-[#E2C587]">subAdmins</code> with
+                        a cryptographic salted <code className="text-[#E2C587]">scrypt</code>{' '}
+                        password hash (never plain text). No Firebase or Google account needed for
+                        Sub-Admins.
                       </p>
 
                       <div className="mt-5 space-y-4">
@@ -1087,17 +1185,17 @@ export function AdminDashboard({
                         </div>
                         <div>
                           <label className="block text-xs font-medium text-[#CFC8BC]">
-                            Password *
+                            Password (Stored Hashed Only) *
                           </label>
                           <div className="relative mt-1.5">
                             <input
                               type={showNewSubPassword ? 'text' : 'password'}
                               required
-                              minLength={4}
+                              minLength={6}
                               maxLength={100}
                               value={newSubPassword}
                               onChange={(e) => setNewSubPassword(e.target.value)}
-                              placeholder="Choose a password (min 4 chars)"
+                              placeholder="Choose a strong password (min 6 chars)"
                               className="w-full border border-[#26231D] bg-[#08080A] py-2.5 pr-11 pl-3.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
                             />
                             <button
@@ -1129,13 +1227,71 @@ export function AdminDashboard({
                           />
                         </div>
 
+                        {/* Granular Permissions */}
+                        <div className="border-t border-[#1E1C17] pt-4">
+                          <p className="text-xs font-medium text-[#CFC8BC]">
+                            Assigned Permissions
+                          </p>
+                          <div className="mt-2.5 space-y-2">
+                            {SUB_ADMIN_PERMISSION_META.map((perm) => (
+                              <label
+                                key={perm.key}
+                                className="flex items-start gap-2.5 border border-[#221F1A] bg-[#09090C] p-2.5 cursor-pointer hover:border-[#C9A45C]/50"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={newSubPermissions[perm.key]}
+                                  onChange={(e) =>
+                                    setNewSubPermissions((prev) => ({
+                                      ...prev,
+                                      [perm.key]: e.target.checked,
+                                    }))
+                                  }
+                                  className="mt-0.5 h-4 w-4 accent-[#C9A45C]"
+                                />
+                                <div className="min-w-0">
+                                  <p className="text-xs font-medium text-[#F5F1E8]">
+                                    {perm.label}
+                                  </p>
+                                  <p className="text-[11px] text-[#8A8377]">{perm.description}</p>
+                                </div>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Initial Active/Inactive Status */}
+                        <div className="flex items-center justify-between border border-[#221F1A] bg-[#09090C] px-3.5 py-2.5">
+                          <div>
+                            <p className="text-xs font-medium text-[#F5F1E8]">Initial Status</p>
+                            <p className="text-[11px] text-[#8A8377]">
+                              Inactive accounts are blocked from logging in immediately.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setNewSubActive((prev) => !prev)}
+                            className={`border px-3 py-1.5 text-[11px] font-semibold tracking-wider cursor-pointer transition-colors ${
+                              newSubActive
+                                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                                : 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                            }`}
+                          >
+                            {newSubActive ? 'ACTIVE' : 'INACTIVE'}
+                          </button>
+                        </div>
+
                         <button
                           type="submit"
                           disabled={creatingSubAdmin}
                           className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 bg-[#C9A45C] px-5 py-2.5 text-xs font-semibold tracking-wider text-[#060607] transition-colors hover:bg-[#E2C587] disabled:opacity-60 cursor-pointer"
                         >
                           <Plus className="h-4 w-4" />
-                          <span>{creatingSubAdmin ? 'Creating...' : 'Create Sub-Admin Account'}</span>
+                          <span>
+                            {creatingSubAdmin
+                              ? 'Hashing & Saving to Firestore...'
+                              : 'Create Sub-Admin Account'}
+                          </span>
                         </button>
                       </div>
                     </form>
@@ -1147,27 +1303,35 @@ export function AdminDashboard({
                         <h3 className="font-serif text-xl font-medium text-[#F5F1E8]">
                           Administrator Accounts
                         </h3>
+                        <p className="mt-0.5 text-xs text-[#9D968B]">
+                          Toggle Active/Inactive status or edit permissions live — updates Firestore{' '}
+                          <code className="text-[#E2C587]">subAdmins</code> instantly.
+                        </p>
                       </div>
 
                       <div className="divide-y divide-[#1A1814]">
-                        <div className="flex items-center justify-between gap-4 bg-[#111115]/60 px-6 py-4">
-                          <div>
+                        <div className="flex flex-wrap items-center justify-between gap-4 bg-[#111115]/60 px-6 py-4">
+                          <div className="min-w-0">
                             <p className="text-sm font-semibold text-[#E2C587]">
-                              Main Administrator
+                              Super Administrator (Owner)
                             </p>
                             <p className="mt-0.5 text-xs text-[#9D968B]">
-                              Main Admin Key · Full Store, Ads &amp; Account Control
+                              Firebase Auth Verified · UID:{' '}
+                              <span className="font-mono text-[#CFC8BC]">
+                                {session.firebaseUid || 'Protected'}
+                              </span>
                             </p>
                           </div>
-                          <span className="text-xs text-[#9D968B]">Protected</span>
+                          <span className="border border-[#C9A45C]/40 bg-[#C9A45C]/10 px-2.5 py-1 text-[11px] font-medium text-[#E2C587]">
+                            FIREBASE UID LOCKED
+                          </span>
                         </div>
 
                         {subAdmins.length === 0 ? (
                           <div className="px-6 py-10 text-center">
                             <p className="text-sm text-[#CFC8BC]">No sub-admins created yet.</p>
                             <p className="mt-1 text-xs text-[#7D776D]">
-                              Create a username and password on the left so your team can log in
-                              from any phone or laptop.
+                              Create a username, hashed password, and permissions on the left.
                             </p>
                           </div>
                         ) : (
@@ -1177,66 +1341,126 @@ export function AdminDashboard({
                                 ? window.location.origin
                                 : 'https://vynoir.store';
                             const subLoginUrl = `${origin}/admin?mode=sub`;
-                            const inviteText = `Assalam-o-Alaikum ${sa.label}! Your VYNOIR Perfume Sub-Admin login is ready.\n\nOpen this link on any phone or laptop:\n${subLoginUrl}\n\nUsername: ${sa.username}\n(Use the password shared with you — no Google account needed.)`;
+                            const inviteText = `Assalam-o-Alaikum ${sa.label}! Your VYNOIR Perfume Sub-Admin login is ready.\n\nOpen this link on any phone or laptop:\n${subLoginUrl}\n\nUsername: ${sa.username}\n(Use the password shared with you — no Firebase/Google account needed.)`;
                             const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(
                               inviteText
                             )}`;
+                            const isBusy = updatingSubId === sa.id;
 
                             return (
-                              <div
-                                key={sa.id}
-                                className="flex flex-wrap items-center justify-between gap-4 px-6 py-4"
-                              >
-                                <div className="min-w-0">
-                                  <p className="text-sm font-medium text-[#F5F1E8]">{sa.label}</p>
-                                  <p className="mt-0.5 font-mono text-xs text-[#E2C587]">
-                                    @{sa.username}
-                                  </p>
-                                  <p className="mt-0.5 text-[11px] text-[#7D776D]">
-                                    Any Device Login · Password Protected · Added{' '}
-                                    {new Date(sa.createdAt).toLocaleDateString('en-PK')}
-                                  </p>
+                              <div key={sa.id} className="space-y-3.5 px-6 py-4">
+                                <div className="flex flex-wrap items-start justify-between gap-3">
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <p className="text-sm font-medium text-[#F5F1E8]">
+                                        {sa.label}
+                                      </p>
+                                      <span
+                                        className={`border px-2 py-0.5 text-[10px] font-semibold tracking-wider ${
+                                          sa.active
+                                            ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-300'
+                                            : 'border-rose-500/45 bg-rose-500/12 text-rose-300'
+                                        }`}
+                                      >
+                                        {sa.active ? 'ACTIVE' : 'INACTIVE'}
+                                      </span>
+                                    </div>
+                                    <p className="mt-0.5 font-mono text-xs text-[#E2C587]">
+                                      @{sa.username}
+                                    </p>
+                                    <p className="mt-0.5 text-[11px] text-[#7D776D]">
+                                      Firestore <code className="text-[#9D968B]">subAdmins</code> ·
+                                      Salted Hash · Added{' '}
+                                      {new Date(sa.createdAt).toLocaleDateString('en-PK')}
+                                    </p>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => void handleToggleSubAdminActive(sa)}
+                                      className={`inline-flex min-h-[34px] items-center gap-1.5 border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                                        sa.active
+                                          ? 'border-amber-500/45 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                                          : 'border-emerald-500/45 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                                      }`}
+                                    >
+                                      <Power className="h-3.5 w-3.5" />
+                                      <span>{sa.active ? 'Set Inactive' : 'Set Active'}</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        try {
+                                          await navigator.clipboard.writeText(subLoginUrl);
+                                          onNotify(
+                                            'success',
+                                            'Sub-Admin login link copied',
+                                            `Send to @${sa.username} to log in from any device.`
+                                          );
+                                        } catch {
+                                          onNotify('info', 'Sub-Admin Login Link', subLoginUrl);
+                                        }
+                                      }}
+                                      className="inline-flex min-h-[34px] items-center gap-1.5 border border-[#C9A45C]/45 bg-[#C9A45C]/10 px-2.5 py-1.5 text-xs text-[#E2C587] transition-colors hover:bg-[#C9A45C] hover:text-[#060607] cursor-pointer"
+                                    >
+                                      <Copy className="h-3.5 w-3.5" />
+                                      <span>Copy Link</span>
+                                    </button>
+
+                                    <a
+                                      href={whatsappShareUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex min-h-[34px] items-center gap-1.5 border border-[#25D366]/45 bg-[#25D366]/10 px-2.5 py-1.5 text-xs text-[#6EE7A0] transition-colors hover:bg-[#25D366]/20"
+                                    >
+                                      <WhatsAppIcon className="h-3.5 w-3.5" />
+                                      <span>Invite</span>
+                                    </a>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteSubAdmin(sa)}
+                                      className="inline-flex min-h-[34px] items-center gap-1.5 border border-[#2A261F] px-2.5 py-1.5 text-xs text-[#9D968B] transition-colors hover:border-rose-500/50 hover:text-rose-400 cursor-pointer"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                      <span>Revoke</span>
+                                    </button>
+                                  </div>
                                 </div>
 
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      try {
-                                        await navigator.clipboard.writeText(subLoginUrl);
-                                        onNotify(
-                                          'success',
-                                          'Sub-Admin login link copied',
-                                          `Send to @${sa.username} to log in from any device.`
-                                        );
-                                      } catch {
-                                        onNotify('info', 'Sub-Admin Login Link', subLoginUrl);
-                                      }
-                                    }}
-                                    className="inline-flex min-h-[36px] items-center gap-1.5 border border-[#C9A45C]/45 bg-[#C9A45C]/10 px-3 py-1.5 text-xs text-[#E2C587] transition-colors hover:bg-[#C9A45C] hover:text-[#060607] cursor-pointer"
-                                  >
-                                    <Copy className="h-3.5 w-3.5" />
-                                    <span>Copy Login Link</span>
-                                  </button>
-
-                                  <a
-                                    href={whatsappShareUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex min-h-[36px] items-center gap-1.5 border border-[#25D366]/45 bg-[#25D366]/10 px-3 py-1.5 text-xs text-[#6EE7A0] transition-colors hover:bg-[#25D366]/20"
-                                  >
-                                    <WhatsAppIcon className="h-3.5 w-3.5" />
-                                    <span>Send Invite</span>
-                                  </a>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteSubAdmin(sa)}
-                                    className="inline-flex min-h-[36px] items-center gap-1.5 border border-[#2A261F] px-3 py-1.5 text-xs text-[#9D968B] transition-colors hover:border-rose-500/50 hover:text-rose-400 cursor-pointer"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                    <span>Revoke</span>
-                                  </button>
+                                {/* Live Permission Switches */}
+                                <div className="flex flex-wrap items-center gap-2 border-t border-[#181612] pt-2.5">
+                                  <span className="text-[11px] font-medium text-[#8A8377] mr-1">
+                                    Permissions:
+                                  </span>
+                                  {SUB_ADMIN_PERMISSION_META.map((perm) => {
+                                    const enabled = Boolean(sa.permissions?.[perm.key]);
+                                    return (
+                                      <button
+                                        key={perm.key}
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() =>
+                                          void handleToggleSubAdminPermission(sa, perm.key)
+                                        }
+                                        className={`inline-flex items-center gap-1.5 border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                                          enabled
+                                            ? 'border-[#C9A45C]/60 bg-[#C9A45C]/15 text-[#E2C587]'
+                                            : 'border-[#24211B] bg-[#08080A] text-[#6D685F] hover:text-[#CFC8BC]'
+                                        }`}
+                                      >
+                                        <Check
+                                          className={`h-3 w-3 ${
+                                            enabled ? 'opacity-100' : 'opacity-25'
+                                          }`}
+                                        />
+                                        <span>{perm.shortLabel}</span>
+                                      </button>
+                                    );
+                                  })}
                                 </div>
                               </div>
                             );
@@ -1408,70 +1632,60 @@ export function AdminDashboard({
                     </button>
                   </div>
                 </form>
-                <form
-                  onSubmit={handleChangeAdminKeySubmit}
-                  className="mx-auto mt-6 max-w-2xl border border-[#1E1C17] bg-[#0D0D10] p-6"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <KeyRound className="h-4 w-4 text-[#C9A45C]" />
-                    <h3 className="font-serif text-xl font-medium text-[#F5F1E8]">
-                      Change Main Admin Key
-                    </h3>
+                <div className="mx-auto mt-6 max-w-2xl border border-[#26221A] bg-[#0D0D10] p-6">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <ShieldCheck className="h-5 w-5 text-[#C9A45C]" />
+                      <h3 className="font-serif text-xl font-medium text-[#F5F1E8]">
+                        Super Admin Firebase Security Status
+                      </h3>
+                    </div>
+                    <span className="border border-emerald-500/45 bg-emerald-500/12 px-2.5 py-1 text-[10px] font-semibold tracking-wider text-emerald-300">
+                      FIREBASE UID ENFORCED
+                    </span>
                   </div>
-                  <p className="mt-1 text-xs leading-relaxed text-[#9D968B]">
-                    Update the Main Admin Key used to unlock this dashboard from any device.
+
+                  <p className="mt-2 text-xs leading-relaxed text-[#9D968B]">
+                    Main Admin access is protected strictly by Firebase Authentication and your
+                    immutable Firebase UID. The Admin Panel cannot open even for 1 second without a
+                    live verified Firebase session.
                   </p>
 
-                  <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
-                    <div>
-                      <label className="block text-xs font-medium text-[#CFC8BC]">
-                        Current Key *
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        value={currentAdminKeyInput}
-                        onChange={(e) => setCurrentAdminKeyInput(e.target.value)}
-                        placeholder="Current key"
-                        className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
-                      />
+                  <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="border border-[#1E1C17] bg-[#08080A] p-3.5">
+                      <p className="text-[11px] text-[#8A8377]">Bound Super Admin Firebase UID</p>
+                      <div className="mt-1 flex items-center justify-between gap-2">
+                        <code className="truncate font-mono text-xs text-[#E2C587]">
+                          {session.firebaseUid || 'Verified'}
+                        </code>
+                        {session.firebaseUid && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(session.firebaseUid || '');
+                                onNotify('success', 'Firebase UID copied', session.firebaseUid);
+                              } catch {
+                                onNotify('info', 'Super Admin UID', session.firebaseUid);
+                              }
+                            }}
+                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center border border-[#2A261F] text-[#9D968B] hover:border-[#C9A45C] hover:text-[#E2C587] cursor-pointer"
+                            aria-label="Copy Firebase UID"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-xs font-medium text-[#CFC8BC]">New Key *</label>
-                      <input
-                        type="password"
-                        required
-                        minLength={4}
-                        value={newAdminKeyInput}
-                        onChange={(e) => setNewAdminKeyInput(e.target.value)}
-                        placeholder="New key"
-                        className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-[#CFC8BC]">
-                        Confirm New Key *
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        minLength={4}
-                        value={confirmNewAdminKeyInput}
-                        onChange={(e) => setConfirmNewAdminKeyInput(e.target.value)}
-                        placeholder="Confirm key"
-                        className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
-                      />
+
+                    <div className="border border-[#1E1C17] bg-[#08080A] p-3.5">
+                      <p className="text-[11px] text-[#8A8377]">Verified Firebase Account</p>
+                      <p className="mt-1 truncate text-xs font-medium text-[#F5F1E8]">
+                        {session.email || 'Owner Account'}
+                      </p>
                     </div>
                   </div>
-
-                  <button
-                    type="submit"
-                    disabled={changingAdminKey}
-                    className="mt-4 min-h-[42px] border border-[#C9A45C] bg-[#C9A45C]/15 px-5 py-2 text-xs font-semibold tracking-wider text-[#E2C587] transition-colors hover:bg-[#C9A45C] hover:text-[#060607] disabled:opacity-60 cursor-pointer"
-                  >
-                    {changingAdminKey ? 'Updating Key...' : 'Update Main Admin Key'}
-                  </button>
-                </form>
+                </div>
                 </>
               )}
             </div>

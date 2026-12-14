@@ -72,12 +72,22 @@ export interface ReviewRecord {
   verified: boolean;
 }
 
+export interface SubAdminPermissionsRecord {
+  manageProducts: boolean;
+  viewOrders: boolean;
+  viewMessages: boolean;
+  viewAnalytics: boolean;
+}
+
 export interface SubAdminRecord {
   id: string;
   username: string;
   label: string;
   passwordHash: string;
+  permissions: SubAdminPermissionsRecord;
+  active: boolean;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface DailyAnalyticsStat {
@@ -185,6 +195,7 @@ export interface ChatThreadRecord {
 }
 
 interface StoreDatabase {
+  superAdminUid: string | null;
   adminKeyHash: string | null;
   sessionSecret: string | null;
   products: ProductRecord[];
@@ -204,7 +215,10 @@ interface SessionPayload {
   role: 'main' | 'sub';
   username: string;
   label: string;
+  firebaseUid?: string;
+  email?: string;
   subAdminId?: string;
+  permissions?: SubAdminPermissionsRecord;
   iat: number;
   exp: number;
 }
@@ -470,15 +484,45 @@ function verifyHashedSecret(plain: string, stored: string): boolean {
   }
 }
 
-function timingSafeTextEqual(a: string, b: string): boolean {
-  const hashA = crypto.createHash('sha256').update(a).digest();
-  const hashB = crypto.createHash('sha256').update(b).digest();
-  return crypto.timingSafeEqual(hashA, hashB);
+
+const SUPER_ADMIN_EMAIL = 'ali.saqib45670@gmail.com';
+
+function getEnvSuperAdminUid(): string {
+  return (process.env.SUPER_ADMIN_UID || '').trim();
 }
 
-function getEnvAdminKey(): string {
-  return (process.env.ADMIN_KEY || '').trim();
+const DEFAULT_SUB_ADMIN_PERMISSIONS: SubAdminPermissionsRecord = {
+  manageProducts: true,
+  viewOrders: false,
+  viewMessages: false,
+  viewAnalytics: false,
+};
+
+function normalizeSubAdminPermissions(input: unknown): SubAdminPermissionsRecord {
+  if (!input || typeof input !== 'object') {
+    return { ...DEFAULT_SUB_ADMIN_PERMISSIONS };
+  }
+  const raw = input as Partial<SubAdminPermissionsRecord>;
+  return {
+    manageProducts: Boolean(raw.manageProducts),
+    viewOrders: Boolean(raw.viewOrders),
+    viewMessages: Boolean(raw.viewMessages),
+    viewAnalytics: Boolean(raw.viewAnalytics),
+  };
 }
+
+function toSafeSubAdmin(sa: SubAdminRecord) {
+  return {
+    id: sa.id,
+    username: sa.username,
+    label: sa.label,
+    permissions: normalizeSubAdminPermissions(sa.permissions),
+    active: sa.active !== false,
+    createdAt: sa.createdAt,
+    updatedAt: sa.updatedAt || sa.createdAt,
+  };
+}
+
 
 function getActiveSessionSecret(): string {
   const envSecret = (process.env.SESSION_SECRET || '').trim();
@@ -614,6 +658,7 @@ function loadFirebaseWebApiKey(): string {
 async function verifyFirebaseIdTokenWithGoogle(idToken: string): Promise<{
   uid: string;
   email: string;
+  emailVerified: boolean;
   name: string;
   photoUrl?: string;
 } | null> {
@@ -633,6 +678,7 @@ async function verifyFirebaseIdTokenWithGoogle(idToken: string): Promise<{
       users?: Array<{
         localId?: string;
         email?: string;
+        emailVerified?: boolean;
         displayName?: string;
         photoUrl?: string;
       }>;
@@ -642,6 +688,7 @@ async function verifyFirebaseIdTokenWithGoogle(idToken: string): Promise<{
     return {
       uid: user.localId,
       email: user.email.trim().toLowerCase(),
+      emailVerified: Boolean(user.emailVerified),
       name: (user.displayName || user.email.split('@')[0] || 'VYNOIR Member').trim().slice(0, 80),
       photoUrl: typeof user.photoUrl === 'string' ? user.photoUrl.trim().slice(0, 500) : undefined,
     };
@@ -703,6 +750,7 @@ function buildAdminCustomerList() {
 
 function createInitialDb(): StoreDatabase {
   return {
+    superAdminUid: null,
     adminKeyHash: null,
     sessionSecret: crypto.randomBytes(32).toString('hex'),
     products: DEFAULT_PRODUCTS.map((p) => ({ ...p })),
@@ -728,7 +776,16 @@ function createInitialDb(): StoreDatabase {
 function hydrateStoreDb(parsed: Partial<StoreDatabase>): StoreDatabase {
   const base = createInitialDb();
   const rawAnalytics = (parsed.analytics || {}) as Partial<AnalyticsSummary>;
+  const hydratedSubAdmins: SubAdminRecord[] = Array.isArray(parsed.subAdmins)
+    ? parsed.subAdmins.map((sa) => ({
+        ...sa,
+        permissions: normalizeSubAdminPermissions((sa as Partial<SubAdminRecord>).permissions),
+        active: (sa as Partial<SubAdminRecord>).active !== false,
+        updatedAt: (sa as Partial<SubAdminRecord>).updatedAt || sa.createdAt,
+      }))
+    : [];
   return {
+    superAdminUid: typeof parsed.superAdminUid === 'string' ? parsed.superAdminUid : null,
     adminKeyHash: typeof parsed.adminKeyHash === 'string' ? parsed.adminKeyHash : null,
     sessionSecret:
       typeof parsed.sessionSecret === 'string' && parsed.sessionSecret.length >= 32
@@ -765,7 +822,7 @@ function hydrateStoreDb(parsed: Partial<StoreDatabase>): StoreDatabase {
       },
     },
     reviews: Array.isArray(parsed.reviews) ? parsed.reviews : [],
-    subAdmins: Array.isArray(parsed.subAdmins) ? parsed.subAdmins : [],
+    subAdmins: hydratedSubAdmins,
     analytics: {
       totalVisits: Number(rawAnalytics.totalVisits) || 0,
       totalPageViews: Number(rawAnalytics.totalPageViews) || 0,
@@ -1061,11 +1118,23 @@ async function requireAdmin(
       return;
     }
 
-    // Live check: if Sub-Admin was revoked by Main Admin, block immediately on every device
+    // Live check: if Sub-Admin was revoked or set Inactive by Super Admin, block immediately
     if (payload.role === 'sub') {
       const activeSub = storeDb.subAdmins.find((sa) => sa.id === payload.subAdminId);
       if (!activeSub) {
         res.status(401).json({ error: 'Your Sub-Admin access has been revoked.' });
+        return;
+      }
+      if (activeSub.active === false) {
+        res.status(401).json({ error: 'Your Sub-Admin account is currently inactive.' });
+        return;
+      }
+      payload.permissions = normalizeSubAdminPermissions(activeSub.permissions);
+    } else if (payload.role === 'main') {
+      // Super Admin token MUST carry a verified Firebase UID matching the bound Super Admin UID
+      const expectedUid = getEnvSuperAdminUid() || storeDb.superAdminUid;
+      if (!payload.firebaseUid || (expectedUid && payload.firebaseUid !== expectedUid)) {
+        res.status(401).json({ error: 'Super Admin Firebase session is invalid. Please sign in with Firebase.' });
         return;
       }
     }
@@ -1088,11 +1157,35 @@ function requireMainAdmin(
       return;
     }
     if (req.adminSession?.role !== 'main') {
-      res.status(403).json({ error: 'Only the Main Admin can perform this action.' });
+      res.status(403).json({ error: 'Only the Super Admin can perform this action.' });
       return;
     }
     next();
   });
+}
+
+function requireAdminPermission(
+  permission: keyof SubAdminPermissionsRecord
+): (req: AuthenticatedRequest, res: Response, next: NextFunction) => void {
+  return (req, res, next) => {
+    void requireAdmin(req, res, (err?: unknown) => {
+      if (err) {
+        next(err);
+        return;
+      }
+      if (req.adminSession?.role === 'main') {
+        next();
+        return;
+      }
+      if (req.adminSession?.permissions?.[permission]) {
+        next();
+        return;
+      }
+      res.status(403).json({
+        error: `Permission denied: your Sub-Admin role does not include "${permission}".`,
+      });
+    });
+  };
 }
 
 async function requireCustomer(
@@ -1747,125 +1840,105 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
   });
 
   // =========================================================================
-  // ADMIN & SUB-ADMIN AUTHENTICATION ROUTES (ZERO GOOGLE ACCOUNT REQUIRED)
+  // ADMIN AUTHENTICATION:
+  //   1. SUPER ADMIN: STRICT FIREBASE AUTH ONLY (Google / Email) + BOUND UID
+  //   2. SUB-ADMIN: NON-FIREBASE USERNAME + SALTED SCRYPT HASHED PASSWORD
   // =========================================================================
 
   app.get('/api/admin/status', async (_req, res) => {
     await ensureStoreLoaded(true);
-    const envKeyConfigured = getEnvAdminKey().length > 0;
-    const needsSetup = !envKeyConfigured && !storeDb.adminKeyHash;
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      needsSetup,
-      envKeyConfigured,
+      superAdminAuthMode: 'firebase',
+      superAdminUidBound: Boolean(getEnvSuperAdminUid() || storeDb.superAdminUid),
       storageMode: getStorageMode(),
     });
   });
 
-  // One-time Main Admin Key setup (locks permanently once claimed or when ADMIN_KEY env is set)
-  app.post('/api/admin/setup', async (req, res) => {
+  // Super Admin Login via verified Firebase ID Token ONLY (Google / Email Firebase Auth)
+  app.post('/api/admin/login/firebase', async (req, res) => {
     const ip = getClientIp(req);
-    if (!checkRateLimit(`setup:${ip}`, 10, 10 * 60 * 1000)) {
-      res.status(429).json({ error: 'Too many attempts. Please wait a few minutes.' });
-      return;
-    }
-
-    await ensureStoreLoaded(true);
-
-    if (getEnvAdminKey().length > 0 || storeDb.adminKeyHash) {
-      res.status(409).json({
-        error: 'Main Admin Key is already configured. Please sign in with your Admin Key.',
-      });
-      return;
-    }
-
-    const body = (req.body || {}) as Record<string, unknown>;
-    const adminKey = typeof body.adminKey === 'string' ? body.adminKey.trim() : '';
-    if (adminKey.length < 4 || adminKey.length > 100) {
-      res.status(400).json({ error: 'Admin Key must be between 4 and 100 characters.' });
-      return;
-    }
-
-    storeDb.adminKeyHash = hashSecret(adminKey);
-    await persistStoreDb();
-
-    const token = createSignedToken({
-      role: 'main',
-      username: 'Main Admin',
-      label: 'Store Owner',
-    });
-
-    res.status(201).json({
-      token,
-      session: {
-        role: 'main',
-        username: 'Main Admin',
-        label: 'Store Owner',
-        loggedInAt: new Date().toISOString(),
-      },
-    });
-  });
-
-  // Main Admin Login with Admin Key (works from any device, no Google account)
-  app.post('/api/admin/login/main', async (req, res) => {
-    const ip = getClientIp(req);
-    if (!checkRateLimit(`login:${ip}`, 20, 10 * 60 * 1000)) {
+    if (!checkRateLimit(`admin_fb_login:${ip}`, 25, 10 * 60 * 1000)) {
       res.status(429).json({ error: 'Too many login attempts. Please wait 10 minutes.' });
       return;
     }
 
-    await ensureStoreLoaded(true);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
+    if (!idToken) {
+      res.status(400).json({ error: 'Firebase authentication token is required.' });
+      return;
+    }
 
-    const envKey = getEnvAdminKey();
-    if (!envKey && !storeDb.adminKeyHash) {
-      res.status(400).json({
-        error: 'Main Admin Key has not been set up yet. Please set your Admin Key first.',
-        needsSetup: true,
+    const verified = await verifyFirebaseIdTokenWithGoogle(idToken);
+    if (!verified) {
+      res.status(401).json({ error: 'Firebase authentication could not be verified.' });
+      return;
+    }
+
+    if (!verified.emailVerified) {
+      res.status(403).json({
+        error: 'Please verify your Firebase email address first (or sign in with Google).',
       });
       return;
     }
 
-    const body = (req.body || {}) as Record<string, unknown>;
-    const adminKey = typeof body.adminKey === 'string' ? body.adminKey.trim() : '';
-    if (!adminKey) {
-      res.status(400).json({ error: 'Please enter your Main Admin Key.' });
-      return;
+    await ensureStoreLoaded(true);
+
+    const envSuperUid = getEnvSuperAdminUid();
+    const isAuthorizedEmail = verified.email.toLowerCase() === SUPER_ADMIN_EMAIL;
+
+    if (envSuperUid) {
+      if (verified.uid !== envSuperUid) {
+        res.status(403).json({
+          error: 'Access denied. Your Firebase UID is not authorized as Super Admin.',
+        });
+        return;
+      }
+    } else if (storeDb.superAdminUid) {
+      if (verified.uid !== storeDb.superAdminUid || !isAuthorizedEmail) {
+        res.status(403).json({
+          error: 'Access denied. Only the registered Super Admin Firebase UID can open this panel.',
+        });
+        return;
+      }
+    } else {
+      if (!isAuthorizedEmail) {
+        res.status(403).json({
+          error: 'Access denied. This Firebase account is not the Super Admin.',
+        });
+        return;
+      }
+      storeDb.superAdminUid = verified.uid;
+      await persistStoreDb();
     }
 
-    const valid = envKey
-      ? timingSafeTextEqual(adminKey, envKey)
-      : storeDb.adminKeyHash
-        ? verifyHashedSecret(adminKey, storeDb.adminKeyHash)
-        : false;
-
-    if (!valid) {
-      res.status(401).json({ error: 'Incorrect Admin Key. Please try again.' });
-      return;
-    }
-
-    // Ensure sessionSecret is persisted in shared storage before signing token
     if (!process.env.SESSION_SECRET && getRedisCredentials()) {
       await persistStoreDb();
     }
 
     const token = createSignedToken({
       role: 'main',
-      username: 'Main Admin',
-      label: 'Store Owner',
+      username: verified.name || 'Super Admin',
+      label: 'Super Admin',
+      firebaseUid: verified.uid,
+      email: verified.email,
     });
 
     res.json({
       token,
       session: {
         role: 'main',
-        username: 'Main Admin',
-        label: 'Store Owner',
+        username: verified.name || 'Super Admin',
+        label: 'Super Admin',
+        firebaseUid: verified.uid,
+        email: verified.email,
         loggedInAt: new Date().toISOString(),
       },
     });
   });
 
-  // Sub-Admin Login with Username + Password (works from ANY phone/laptop, no Google account)
+  // Sub-Admin Login with Username + Hashed Password (ZERO Firebase Account Required)
   app.post('/api/admin/login/sub', async (req, res) => {
     const ip = getClientIp(req);
     if (!checkRateLimit(`login:${ip}`, 20, 10 * 60 * 1000)) {
@@ -1891,11 +1964,20 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       return;
     }
 
+    if (match.active === false) {
+      res.status(403).json({
+        error: 'Your Sub-Admin account is currently Inactive. Please contact the Super Admin.',
+      });
+      return;
+    }
+
+    const perms = normalizeSubAdminPermissions(match.permissions);
     const token = createSignedToken({
       role: 'sub',
       username: match.username,
       label: match.label,
       subAdminId: match.id,
+      permissions: perms,
     });
 
     res.json({
@@ -1905,6 +1987,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
         username: match.username,
         label: match.label,
         subAdminId: match.id,
+        permissions: perms,
         loggedInAt: new Date().toISOString(),
       },
     });
@@ -1924,17 +2007,23 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
         role: s.role,
         username: s.username,
         label: s.label,
+        firebaseUid: s.firebaseUid,
+        email: s.email,
         subAdminId: s.subAdminId,
+        permissions: s.permissions,
         loggedInAt: new Date(s.iat).toISOString(),
       },
     });
   });
 
   // =========================================================================
-  // PROTECTED PRODUCT ROUTES (MAIN ADMIN + SUB-ADMINS)
+  // PROTECTED PRODUCT ROUTES (SUPER ADMIN OR SUB-ADMIN WITH manageProducts)
   // =========================================================================
 
-  app.post('/api/admin/products', requireAdmin, async (req: AuthenticatedRequest, res) => {
+  app.post(
+    '/api/admin/products',
+    requireAdminPermission('manageProducts'),
+    async (req: AuthenticatedRequest, res) => {
     const body = (req.body || {}) as Record<string, unknown>;
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 120) : '';
     const price = Math.round(Number(body.price));
@@ -1984,103 +2073,121 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     res.status(201).json({ product: created, products: storeDb.products });
   });
 
-  app.put('/api/admin/products/:id', requireAdmin, async (req: AuthenticatedRequest, res) => {
-    const productId = String(req.params.id || '').trim();
-    const index = storeDb.products.findIndex((p) => p.id === productId);
-    if (index === -1) {
-      res.status(404).json({ error: 'Product not found.' });
-      return;
+  app.put(
+    '/api/admin/products/:id',
+    requireAdminPermission('manageProducts'),
+    async (req: AuthenticatedRequest, res) => {
+      const productId = String(req.params.id || '').trim();
+      const index = storeDb.products.findIndex((p) => p.id === productId);
+      if (index === -1) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const existing = storeDb.products[index];
+      const name = typeof body.name === 'string' ? body.name.trim().slice(0, 120) : '';
+      const price = Math.round(Number(body.price));
+      const category = typeof body.category === 'string' ? body.category.trim().slice(0, 60) : '';
+      const size = typeof body.size === 'string' ? body.size.trim().slice(0, 40) : '';
+      const image =
+        typeof body.image === 'string' && body.image.trim()
+          ? body.image.trim()
+          : existing.image;
+      const description =
+        typeof body.description === 'string' ? body.description.trim().slice(0, 2000) : '';
+      const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 300) : undefined;
+      const longevity =
+        typeof body.longevity === 'string' && body.longevity.trim()
+          ? body.longevity.trim().slice(0, 60)
+          : existing.longevity || '12+ Hours';
+
+      if (!name || !category || !size || !description) {
+        res.status(400).json({ error: 'Name, category, size, and description are required.' });
+        return;
+      }
+      if (!Number.isFinite(price) || price <= 0 || price > 10_000_000) {
+        res.status(400).json({ error: 'Price must be a valid positive number.' });
+        return;
+      }
+      if (!isSafeImageUrl(image)) {
+        res.status(400).json({ error: 'Invalid image URL or unsupported image format.' });
+        return;
+      }
+
+      const updated: ProductRecord = {
+        ...existing,
+        name,
+        price,
+        category,
+        size,
+        image,
+        description,
+        notes: notes || undefined,
+        longevity,
+        imageTone: sanitizeImageTone(body.imageTone ?? existing.imageTone),
+      };
+
+      storeDb.products[index] = updated;
+      await persistStoreDb();
+      res.json({ product: updated, products: storeDb.products });
     }
+  );
 
-    const body = (req.body || {}) as Record<string, unknown>;
-    const existing = storeDb.products[index];
-    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 120) : '';
-    const price = Math.round(Number(body.price));
-    const category = typeof body.category === 'string' ? body.category.trim().slice(0, 60) : '';
-    const size = typeof body.size === 'string' ? body.size.trim().slice(0, 40) : '';
-    const image =
-      typeof body.image === 'string' && body.image.trim()
-        ? body.image.trim()
-        : existing.image;
-    const description =
-      typeof body.description === 'string' ? body.description.trim().slice(0, 2000) : '';
-    const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 300) : undefined;
-    const longevity =
-      typeof body.longevity === 'string' && body.longevity.trim()
-        ? body.longevity.trim().slice(0, 60)
-        : existing.longevity || '12+ Hours';
+  app.post(
+    '/api/admin/products/bulk-price',
+    requireAdminPermission('manageProducts'),
+    async (req: AuthenticatedRequest, res) => {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const price = Math.round(Number(body.price));
+      if (!Number.isFinite(price) || price <= 0 || price > 10_000_000) {
+        res.status(400).json({ error: 'Enter a valid positive PKR price.' });
+        return;
+      }
 
-    if (!name || !category || !size || !description) {
-      res.status(400).json({ error: 'Name, category, size, and description are required.' });
-      return;
+      storeDb.products = storeDb.products.map((p) => ({ ...p, price }));
+      await persistStoreDb();
+      res.json({ products: storeDb.products });
     }
-    if (!Number.isFinite(price) || price <= 0 || price > 10_000_000) {
-      res.status(400).json({ error: 'Price must be a valid positive number.' });
-      return;
+  );
+
+  app.delete(
+    '/api/admin/products/:id',
+    requireAdminPermission('manageProducts'),
+    async (req: AuthenticatedRequest, res) => {
+      const productId = String(req.params.id || '').trim();
+      const before = storeDb.products.length;
+      storeDb.products = storeDb.products.filter((p) => p.id !== productId);
+      if (storeDb.products.length === before) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+      await persistStoreDb();
+      res.json({ products: storeDb.products });
     }
-    if (!isSafeImageUrl(image)) {
-      res.status(400).json({ error: 'Invalid image URL or unsupported image format.' });
-      return;
-    }
-
-    const updated: ProductRecord = {
-      ...existing,
-      name,
-      price,
-      category,
-      size,
-      image,
-      description,
-      notes: notes || undefined,
-      longevity,
-      imageTone: sanitizeImageTone(body.imageTone ?? existing.imageTone),
-    };
-
-    storeDb.products[index] = updated;
-    await persistStoreDb();
-    res.json({ product: updated, products: storeDb.products });
-  });
-
-  app.post('/api/admin/products/bulk-price', requireAdmin, async (req: AuthenticatedRequest, res) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    const price = Math.round(Number(body.price));
-    if (!Number.isFinite(price) || price <= 0 || price > 10_000_000) {
-      res.status(400).json({ error: 'Enter a valid positive PKR price.' });
-      return;
-    }
-
-    storeDb.products = storeDb.products.map((p) => ({ ...p, price }));
-    await persistStoreDb();
-    res.json({ products: storeDb.products });
-  });
-
-  app.delete('/api/admin/products/:id', requireAdmin, async (req: AuthenticatedRequest, res) => {
-    const productId = String(req.params.id || '').trim();
-    const before = storeDb.products.length;
-    storeDb.products = storeDb.products.filter((p) => p.id !== productId);
-    if (storeDb.products.length === before) {
-      res.status(404).json({ error: 'Product not found.' });
-      return;
-    }
-    await persistStoreDb();
-    res.json({ products: storeDb.products });
-  });
+  );
 
   // =========================================================================
-  // MAIN ADMIN ONLY ROUTES: ANALYTICS, ORDERS, SUB-ADMINS, SETTINGS, ADS, KEY
+  // ANALYTICS, ORDERS, MESSAGES & SUPER ADMIN ONLY ROUTES
   // =========================================================================
 
-  app.get('/api/admin/analytics', requireMainAdmin, (_req, res) => {
+  app.get('/api/admin/analytics', requireAdmin, (req: AuthenticatedRequest, res) => {
+    const isMain = req.adminSession?.role === 'main';
+    const perms = req.adminSession?.permissions;
+    if (!isMain && !perms?.viewAnalytics && !perms?.viewOrders) {
+      res.status(403).json({ error: 'Permission denied for analytics and orders.' });
+      return;
+    }
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      analytics: storeDb.analytics,
-      customerOrders: storeDb.customerOrders,
+      analytics: isMain || perms?.viewAnalytics ? storeDb.analytics : createEmptyAnalytics(),
+      customerOrders: isMain || perms?.viewOrders ? storeDb.customerOrders : [],
       storageMode: getStorageMode(),
-      envKeyConfigured: getEnvAdminKey().length > 0,
+      envKeyConfigured: Boolean(getEnvSuperAdminUid() || storeDb.superAdminUid),
     });
   });
 
-  // Main Admin ONLY: Registered & Logged-in Customer Directory (Never exposes password hashes!)
+  // Super Admin ONLY: Registered & Logged-in Customer Directory (Never exposes password hashes!)
   app.get('/api/admin/customers', requireMainAdmin, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json(buildAdminCustomerList());
@@ -2098,65 +2205,77 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     res.json(buildAdminCustomerList());
   });
 
-  // Main Admin ONLY: Private Customer Messages Inbox (View & Reply to Each Customer Privately)
-  app.get('/api/admin/messages', requireMainAdmin, (_req, res) => {
-    const threads = Object.values(storeDb.chatThreads).sort((a, b) =>
-      b.updatedAt.localeCompare(a.updatedAt)
-    );
-    const totalUnread = threads.reduce((sum, t) => sum + (t.unreadByAdmin || 0), 0);
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ threads, totalUnread });
-  });
-
-  app.post('/api/admin/messages/:customerId/read', requireMainAdmin, async (req, res) => {
-    const customerId = String(req.params.customerId || '').trim();
-    const thread = storeDb.chatThreads[customerId];
-    if (!thread) {
-      res.status(404).json({ error: 'Conversation not found.' });
-      return;
+  // Private Customer Messages Inbox (Super Admin OR Sub-Admin with viewMessages)
+  app.get(
+    '/api/admin/messages',
+    requireAdminPermission('viewMessages'),
+    (_req: AuthenticatedRequest, res) => {
+      const threads = Object.values(storeDb.chatThreads).sort((a, b) =>
+        b.updatedAt.localeCompare(a.updatedAt)
+      );
+      const totalUnread = threads.reduce((sum, t) => sum + (t.unreadByAdmin || 0), 0);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ threads, totalUnread });
     }
-    if (thread.unreadByAdmin > 0) {
+  );
+
+  app.post(
+    '/api/admin/messages/:customerId/read',
+    requireAdminPermission('viewMessages'),
+    async (req: AuthenticatedRequest, res) => {
+      const customerId = String(req.params.customerId || '').trim();
+      const thread = storeDb.chatThreads[customerId];
+      if (!thread) {
+        res.status(404).json({ error: 'Conversation not found.' });
+        return;
+      }
+      if (thread.unreadByAdmin > 0) {
+        thread.unreadByAdmin = 0;
+        await persistStoreDb();
+      }
+      res.json({ thread });
+    }
+  );
+
+  app.post(
+    '/api/admin/messages/:customerId/reply',
+    requireAdminPermission('viewMessages'),
+    async (req: AuthenticatedRequest, res) => {
+      const customerId = String(req.params.customerId || '').trim();
+      const thread = storeDb.chatThreads[customerId];
+      if (!thread) {
+        res.status(404).json({ error: 'Conversation not found.' });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const text = typeof body.text === 'string' ? body.text.trim().slice(0, 1000) : '';
+      if (!text) {
+        res.status(400).json({ error: 'Reply message cannot be empty.' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const reply: ChatMessageRecord = {
+        id: `msg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+        sender: 'admin',
+        senderName: 'VYNOIR Admin',
+        text,
+        createdAt: nowIso,
+      };
+
+      thread.messages = [...thread.messages, reply].slice(-200);
       thread.unreadByAdmin = 0;
+      thread.unreadByCustomer += 1;
+      thread.updatedAt = nowIso;
+
       await persistStoreDb();
+      const threads = Object.values(storeDb.chatThreads).sort((a, b) =>
+        b.updatedAt.localeCompare(a.updatedAt)
+      );
+      res.status(201).json({ reply, thread, threads });
     }
-    res.json({ thread });
-  });
-
-  app.post('/api/admin/messages/:customerId/reply', requireMainAdmin, async (req, res) => {
-    const customerId = String(req.params.customerId || '').trim();
-    const thread = storeDb.chatThreads[customerId];
-    if (!thread) {
-      res.status(404).json({ error: 'Conversation not found.' });
-      return;
-    }
-
-    const body = (req.body || {}) as Record<string, unknown>;
-    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 1000) : '';
-    if (!text) {
-      res.status(400).json({ error: 'Reply message cannot be empty.' });
-      return;
-    }
-
-    const nowIso = new Date().toISOString();
-    const reply: ChatMessageRecord = {
-      id: `msg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-      sender: 'admin',
-      senderName: 'VYNOIR Admin',
-      text,
-      createdAt: nowIso,
-    };
-
-    thread.messages = [...thread.messages, reply].slice(-200);
-    thread.unreadByAdmin = 0;
-    thread.unreadByCustomer += 1;
-    thread.updatedAt = nowIso;
-
-    await persistStoreDb();
-    const threads = Object.values(storeDb.chatThreads).sort((a, b) =>
-      b.updatedAt.localeCompare(a.updatedAt)
-    );
-    res.status(201).json({ reply, thread, threads });
-  });
+  );
 
   app.delete('/api/admin/messages/:customerId', requireMainAdmin, async (req, res) => {
     const customerId = String(req.params.customerId || '').trim();
@@ -2191,13 +2310,51 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
   });
 
   app.get('/api/admin/subadmins', requireMainAdmin, (_req, res) => {
-    const safeList = storeDb.subAdmins.map(({ id, username, label, createdAt }) => ({
-      id,
-      username,
-      label,
-      createdAt,
-    }));
-    res.json({ subAdmins: safeList });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ subAdmins: storeDb.subAdmins.map(toSafeSubAdmin) });
+  });
+
+  // Super Admin syncs Firestore `subAdmins` hashed documents into backend auth store
+  app.post('/api/admin/subadmins/sync', requireMainAdmin, async (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const incomingList = Array.isArray(body.subAdmins) ? body.subAdmins : [];
+    const hashPattern = /^[a-f0-9]{32}:[a-f0-9]{128}$/;
+
+    const byId = new Map<string, SubAdminRecord>(storeDb.subAdmins.map((sa) => [sa.id, sa]));
+    let changed = false;
+
+    for (const item of incomingList.slice(0, 100)) {
+      if (!item || typeof item !== 'object') continue;
+      const raw = item as Record<string, unknown>;
+      const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+      const username = typeof raw.username === 'string' ? raw.username.trim().toLowerCase() : '';
+      const label = typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim().slice(0, 80) : username;
+      const passwordHash = typeof raw.passwordHash === 'string' ? raw.passwordHash.trim() : '';
+      if (!/^[a-zA-Z0-9_-]{3,128}$/.test(id)) continue;
+      if (!/^[a-z0-9._-]{3,40}$/.test(username)) continue;
+      if (!hashPattern.test(passwordHash)) continue;
+
+      byId.set(id, {
+        id,
+        username,
+        label,
+        passwordHash,
+        permissions: normalizeSubAdminPermissions(raw.permissions),
+        active: raw.active !== false,
+        createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
+        updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+      });
+      changed = true;
+    }
+
+    if (changed) {
+      storeDb.subAdmins = Array.from(byId.values()).sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt)
+      );
+      await persistStoreDb();
+    }
+
+    res.json({ subAdmins: storeDb.subAdmins.map(toSafeSubAdmin) });
   });
 
   app.post('/api/admin/subadmins', requireMainAdmin, async (req, res) => {
@@ -2208,6 +2365,8 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       typeof body.label === 'string' && body.label.trim()
         ? body.label.trim().slice(0, 80)
         : rawUsername;
+    const permissions = normalizeSubAdminPermissions(body.permissions);
+    const active = body.active !== false;
 
     if (!/^[a-z0-9._-]{3,40}$/.test(rawUsername)) {
       res.status(400).json({
@@ -2215,8 +2374,8 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       });
       return;
     }
-    if (password.length < 4 || password.length > 100) {
-      res.status(400).json({ error: 'Password must be between 4 and 100 characters.' });
+    if (password.length < 6 || password.length > 100) {
+      res.status(400).json({ error: 'Password must be at least 6 characters long.' });
       return;
     }
     if (storeDb.subAdmins.some((sa) => sa.username.toLowerCase() === rawUsername)) {
@@ -2224,32 +2383,64 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const record: SubAdminRecord = {
       id: `sub-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
       username: rawUsername,
       label,
       passwordHash: hashSecret(password),
-      createdAt: new Date().toISOString(),
+      permissions,
+      active,
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
 
     storeDb.subAdmins = [record, ...storeDb.subAdmins];
     await persistStoreDb();
 
-    const safeList = storeDb.subAdmins.map(({ id, username, label: l, createdAt }) => ({
-      id,
-      username,
-      label: l,
-      createdAt,
-    }));
-
     res.status(201).json({
-      subAdmin: {
-        id: record.id,
-        username: record.username,
-        label: record.label,
-        createdAt: record.createdAt,
-      },
-      subAdmins: safeList,
+      subAdmin: toSafeSubAdmin(record),
+      passwordHashForFirestore: record.passwordHash,
+      subAdmins: storeDb.subAdmins.map(toSafeSubAdmin),
+    });
+  });
+
+  app.patch('/api/admin/subadmins/:id', requireMainAdmin, async (req, res) => {
+    const subId = String(req.params.id || '').trim();
+    const existing = storeDb.subAdmins.find((sa) => sa.id === subId);
+    if (!existing) {
+      res.status(404).json({ error: 'Sub-Admin not found.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    let updatedPasswordHash: string | undefined;
+
+    if (typeof body.label === 'string' && body.label.trim()) {
+      existing.label = body.label.trim().slice(0, 80);
+    }
+    if (typeof body.active === 'boolean') {
+      existing.active = body.active;
+    }
+    if (body.permissions && typeof body.permissions === 'object') {
+      existing.permissions = normalizeSubAdminPermissions(body.permissions);
+    }
+    if (typeof body.newPassword === 'string' && body.newPassword.length > 0) {
+      if (body.newPassword.length < 6 || body.newPassword.length > 100) {
+        res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+        return;
+      }
+      updatedPasswordHash = hashSecret(body.newPassword);
+      existing.passwordHash = updatedPasswordHash;
+    }
+
+    existing.updatedAt = new Date().toISOString();
+    await persistStoreDb();
+
+    res.json({
+      subAdmin: toSafeSubAdmin(existing),
+      passwordHashForFirestore: updatedPasswordHash,
+      subAdmins: storeDb.subAdmins.map(toSafeSubAdmin),
     });
   });
 
@@ -2262,13 +2453,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       return;
     }
     await persistStoreDb();
-    const safeList = storeDb.subAdmins.map(({ id, username, label, createdAt }) => ({
-      id,
-      username,
-      label,
-      createdAt,
-    }));
-    res.json({ subAdmins: safeList });
+    res.json({ subAdmins: storeDb.subAdmins.map(toSafeSubAdmin) });
   });
 
   app.put('/api/admin/settings', requireMainAdmin, async (req, res) => {
@@ -2376,34 +2561,6 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     await persistStoreDb();
     res.json({ adConfig: storeDb.adConfig });
   });
-
-  app.put('/api/admin/key', requireMainAdmin, async (req, res) => {
-    if (getEnvAdminKey().length > 0) {
-      res.status(400).json({
-        error:
-          'Main Admin Key is controlled by the ADMIN_KEY server secret. Update ADMIN_KEY in Vercel Environment Variables or AI Studio Secrets to change it.',
-      });
-      return;
-    }
-
-    const body = (req.body || {}) as Record<string, unknown>;
-    const currentKey = typeof body.currentKey === 'string' ? body.currentKey.trim() : '';
-    const newKey = typeof body.newKey === 'string' ? body.newKey.trim() : '';
-
-    if (!currentKey || !storeDb.adminKeyHash || !verifyHashedSecret(currentKey, storeDb.adminKeyHash)) {
-      res.status(401).json({ error: 'Current Admin Key is incorrect.' });
-      return;
-    }
-    if (newKey.length < 4 || newKey.length > 100) {
-      res.status(400).json({ error: 'New Admin Key must be between 4 and 100 characters.' });
-      return;
-    }
-
-    storeDb.adminKeyHash = hashSecret(newKey);
-    await persistStoreDb();
-    res.json({ ok: true });
-  });
-
   return app;
 }
 

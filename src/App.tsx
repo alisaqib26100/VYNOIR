@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { Search, X } from 'lucide-react';
 import { AdSlot, GlobalAdScripts } from './components/AdManager';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -30,6 +31,13 @@ import {
   STORAGE_KEYS,
 } from './data/defaults';
 import {
+  auth,
+  deleteSubAdminFromFirestore,
+  fetchAllSubAdminsFromFirestore,
+  saveSubAdminToFirestore,
+  updateSubAdminInFirestore,
+} from './firebase';
+import {
   AdConfig,
   AdminAnalyticsPayload,
   AdminCustomersPayload,
@@ -42,6 +50,7 @@ import {
   Review,
   StoreSettings,
   SubAdmin,
+  SubAdminPermissions,
   ToastMessage,
   ToastType,
 } from './types';
@@ -92,6 +101,10 @@ export default function App() {
   // Admin Session & Bearer Token (held strictly in JS memory, never in localStorage/sessionStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
+
+  // Live Firebase Auth State for Zero-Flash Super Admin Guard
+  const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
+  const [firebaseUserUid, setFirebaseUserUid] = useState<string | null>(null);
 
   // Customer Account Session & Bearer Token (held strictly in JS memory, never in localStorage/sessionStorage)
   const [customerToken, setCustomerToken] = useState<string | null>(null);
@@ -204,13 +217,44 @@ export default function App() {
     return () => window.removeEventListener('focus', handleFocus);
   }, [fetchStorefront]);
 
+  // Live Firebase Auth observer — Super Admin panel CANNOT stay open without verified Firebase UID
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUserUid(user ? user.uid : null);
+      setFirebaseAuthReady(true);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!firebaseAuthReady) return;
+    if (adminSession?.role === 'main') {
+      const uidMatches = Boolean(firebaseUserUid && adminSession.firebaseUid === firebaseUserUid);
+      if (!uidMatches) {
+        setAdminToken(null);
+        setAdminSession(null);
+        setSubAdmins([]);
+        setAnalyticsData(null);
+        setAdminChatThreads([]);
+        setAdminUnreadMessages(0);
+        setAdminCustomersData(null);
+        setIsAdminDashboardOpen(false);
+      }
+    }
+  }, [firebaseAuthReady, firebaseUserUid, adminSession]);
+
   // Listen for direct /admin or #admin URL changes
   useEffect(() => {
     const handleUrlAdminTrigger = () => {
       if (isAdminUrlRequested()) {
         setAdminLoginInitialMode(getRequestedAdminMode());
         setShowIntro(false);
-        if (adminSession) {
+        const isSuperAdminVerified =
+          adminSession?.role === 'main' &&
+          firebaseAuthReady &&
+          Boolean(firebaseUserUid) &&
+          adminSession.firebaseUid === firebaseUserUid;
+        if (adminToken && (adminSession?.role === 'sub' || isSuperAdminVerified)) {
           setIsAdminDashboardOpen(true);
         } else {
           setIsAdminLoginOpen(true);
@@ -224,7 +268,7 @@ export default function App() {
       window.removeEventListener('hashchange', handleUrlAdminTrigger);
       window.removeEventListener('popstate', handleUrlAdminTrigger);
     };
-  }, [adminSession]);
+  }, [adminSession, adminToken, firebaseAuthReady, firebaseUserUid]);
 
   // Authenticated Admin API Helper
   const adminFetch = useCallback(
@@ -269,20 +313,47 @@ export default function App() {
     [adminToken]
   );
 
-  // Fetch Sub-Admins list whenever Main Admin logs in
+  // Fetch & sync Firestore `subAdmins` whenever verified Super Admin logs in
   const fetchSubAdmins = useCallback(async () => {
-    if (adminSession?.role !== 'main' || !adminToken) {
+    if (
+      adminSession?.role !== 'main' ||
+      !adminToken ||
+      !adminSession.firebaseUid ||
+      firebaseUserUid !== adminSession.firebaseUid
+    ) {
       setSubAdmins([]);
       return;
     }
+
+    // Hydrate backend from Firestore `subAdmins` (hashed passwords only) if available
+    try {
+      const firestoreRecords = await fetchAllSubAdminsFromFirestore(adminSession.firebaseUid);
+      if (firestoreRecords.length > 0) {
+        const synced = await adminFetch<{ subAdmins: SubAdmin[] }>('/api/admin/subadmins/sync', {
+          method: 'POST',
+          body: JSON.stringify({ subAdmins: firestoreRecords }),
+        });
+        if (synced.ok && synced.data?.subAdmins) {
+          setSubAdmins(synced.data.subAdmins);
+          return;
+        }
+      }
+    } catch {
+      // Fallback to server sub-admin list if Firestore is temporarily unreachable
+    }
+
     const result = await adminFetch<{ subAdmins: SubAdmin[] }>('/api/admin/subadmins');
     if (result.ok && result.data?.subAdmins) {
       setSubAdmins(result.data.subAdmins);
     }
-  }, [adminSession?.role, adminToken, adminFetch]);
+  }, [adminSession?.role, adminSession?.firebaseUid, adminToken, firebaseUserUid, adminFetch]);
 
   const fetchAdminAnalytics = useCallback(async () => {
-    if (adminSession?.role !== 'main' || !adminToken) {
+    const canReadAnalytics =
+      adminSession?.role === 'main' ||
+      Boolean(adminSession?.permissions?.viewAnalytics) ||
+      Boolean(adminSession?.permissions?.viewOrders);
+    if (!canReadAnalytics || !adminToken) {
       setAnalyticsData(null);
       return;
     }
@@ -295,10 +366,18 @@ export default function App() {
     } finally {
       setLoadingAnalytics(false);
     }
-  }, [adminSession?.role, adminToken, adminFetch]);
+  }, [
+    adminSession?.role,
+    adminSession?.permissions?.viewAnalytics,
+    adminSession?.permissions?.viewOrders,
+    adminToken,
+    adminFetch,
+  ]);
 
   const fetchAdminMessages = useCallback(async () => {
-    if (adminSession?.role !== 'main' || !adminToken) {
+    const canReadMessages =
+      adminSession?.role === 'main' || Boolean(adminSession?.permissions?.viewMessages);
+    if (!canReadMessages || !adminToken) {
       setAdminChatThreads([]);
       setAdminUnreadMessages(0);
       return;
@@ -316,7 +395,7 @@ export default function App() {
     } finally {
       setLoadingAdminMessages(false);
     }
-  }, [adminSession?.role, adminToken, adminFetch]);
+  }, [adminSession?.role, adminSession?.permissions?.viewMessages, adminToken, adminFetch]);
 
   const fetchAdminCustomers = useCallback(async () => {
     if (adminSession?.role !== 'main' || !adminToken) {
@@ -557,26 +636,102 @@ export default function App() {
     [adminFetch, applyLiveProducts, notify, products]
   );
 
-  // Main Admin ONLY: Create & Revoke Sub-Admin Accounts (Username + Password)
+  // Super Admin ONLY: Create, Update & Revoke Sub-Admin Accounts (Firestore `subAdmins` + Hashed Password)
   const handleCreateSubAdmin = useCallback(
-    async (username: string, password: string, label: string) => {
-      const result = await adminFetch<{ subAdmin: SubAdmin; subAdmins: SubAdmin[] }>(
-        '/api/admin/subadmins',
-        {
-          method: 'POST',
-          body: JSON.stringify({ username, password, label }),
-        }
-      );
+    async (
+      username: string,
+      password: string,
+      label: string,
+      permissions: SubAdminPermissions,
+      active: boolean
+    ) => {
+      const result = await adminFetch<{
+        subAdmin: SubAdmin;
+        passwordHashForFirestore?: string;
+        subAdmins: SubAdmin[];
+      }>('/api/admin/subadmins', {
+        method: 'POST',
+        body: JSON.stringify({ username, password, label, permissions, active }),
+      });
       if (!result.ok || !result.data) {
         notify('error', 'Failed to create Sub-Admin', result.error || 'Please try again.');
         return;
       }
+
+      if (result.data.passwordHashForFirestore && adminSession?.firebaseUid) {
+        try {
+          await saveSubAdminToFirestore(
+            {
+              id: result.data.subAdmin.id,
+              username: result.data.subAdmin.username,
+              label: result.data.subAdmin.label,
+              passwordHash: result.data.passwordHashForFirestore,
+              permissions: result.data.subAdmin.permissions,
+              active: result.data.subAdmin.active,
+            },
+            adminSession.firebaseUid
+          );
+        } catch {
+          notify(
+            'info',
+            'Saved on server (Firestore sync retry pending)',
+            'Sub-Admin can sign in immediately; Firestore will sync on next reload.'
+          );
+        }
+      }
+
       setSubAdmins(result.data.subAdmins);
       notify(
         'success',
-        'Sub-Admin account created',
-        `@${result.data.subAdmin.username} can now log in from any phone or laptop.`
+        'Sub-Admin saved to Firestore',
+        `@${result.data.subAdmin.username} stored with salted password hash (no Firebase account needed).`
       );
+    },
+    [adminFetch, adminSession?.firebaseUid, notify]
+  );
+
+  const handleUpdateSubAdmin = useCallback(
+    async (
+      subAdminId: string,
+      updates: {
+        active?: boolean;
+        permissions?: SubAdminPermissions;
+        label?: string;
+        newPassword?: string;
+      }
+    ) => {
+      const result = await adminFetch<{
+        subAdmin: SubAdmin;
+        passwordHashForFirestore?: string;
+        subAdmins: SubAdmin[];
+      }>(`/api/admin/subadmins/${encodeURIComponent(subAdminId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(updates),
+      });
+      if (!result.ok || !result.data) {
+        notify('error', 'Update failed', result.error || 'Could not update Sub-Admin.');
+        return;
+      }
+
+      try {
+        await updateSubAdminInFirestore(subAdminId, {
+          label: updates.label,
+          active: updates.active,
+          permissions: updates.permissions,
+          passwordHash: result.data.passwordHashForFirestore,
+        });
+      } catch {
+        // Non-blocking if doc was created prior to Firestore migration
+      }
+
+      setSubAdmins(result.data.subAdmins);
+      const statusNote =
+        typeof updates.active === 'boolean'
+          ? updates.active
+            ? `@${result.data.subAdmin.username} is now Active.`
+            : `@${result.data.subAdmin.username} is now Inactive and blocked immediately.`
+          : `Permissions updated for @${result.data.subAdmin.username}.`;
+      notify('success', 'Sub-Admin updated', statusNote);
     },
     [adminFetch, notify]
   );
@@ -590,6 +745,11 @@ export default function App() {
       if (!result.ok || !result.data) {
         notify('error', 'Failed to revoke Sub-Admin', result.error || 'Please try again.');
         return;
+      }
+      try {
+        await deleteSubAdminFromFirestore(subAdminId);
+      } catch {
+        // Non-blocking cleanup
       }
       setSubAdmins(result.data.subAdmins);
       notify('success', 'Sub-Admin revoked', 'Access removed immediately across all devices.');
@@ -645,22 +805,6 @@ export default function App() {
     [adminFetch, notify]
   );
 
-  // Main Admin ONLY: Change Main Admin Key
-  const handleChangeAdminKey = useCallback(
-    async (currentKey: string, newKey: string): Promise<boolean> => {
-      const result = await adminFetch<{ ok: boolean }>('/api/admin/key', {
-        method: 'PUT',
-        body: JSON.stringify({ currentKey, newKey }),
-      });
-      if (!result.ok) {
-        notify('error', 'Could not update Admin Key', result.error || 'Please try again.');
-        return false;
-      }
-      notify('success', 'Main Admin Key updated', 'Use your new Admin Key on future logins.');
-      return true;
-    },
-    [adminFetch, notify]
-  );
 
   // Main Admin ONLY: Delete Order Lead & Reset Analytics Counters
   const handleDeleteCustomerOrder = useCallback(
@@ -720,9 +864,23 @@ export default function App() {
     [notify]
   );
 
+  // Strict Zero-Flash Admin Panel Gate
+  const isVerifiedSuperAdminSession =
+    adminSession?.role === 'main' &&
+    firebaseAuthReady &&
+    Boolean(firebaseUserUid) &&
+    adminSession.firebaseUid === firebaseUserUid;
+
+  const canRenderAdminDashboard =
+    firebaseAuthReady &&
+    isAdminDashboardOpen &&
+    Boolean(adminToken) &&
+    Boolean(adminSession) &&
+    (adminSession?.role === 'sub' || isVerifiedSuperAdminSession);
+
   // Admin Modal Orchestration
   const handleOpenAdmin = () => {
-    if (adminSession && adminToken) {
+    if (adminToken && (adminSession?.role === 'sub' || isVerifiedSuperAdminSession)) {
       setIsAdminDashboardOpen(true);
     } else {
       setAdminLoginInitialMode('main');
@@ -901,11 +1059,15 @@ export default function App() {
   };
 
   const handleAdminLogout = async () => {
+    const wasMainAdmin = adminSession?.role === 'main';
     if (adminToken) {
       await fetch('/api/admin/logout', {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => undefined);
+    }
+    if (wasMainAdmin) {
+      await signOut(auth).catch(() => undefined);
     }
     setAdminToken(null);
     setAdminSession(null);
@@ -1195,43 +1357,45 @@ export default function App() {
         onNotify={notify}
       />
 
-      {/* Admin Management Dashboard */}
-      <AdminDashboard
-        isOpen={isAdminDashboardOpen}
-        session={adminSession}
-        products={products}
-        subAdmins={subAdmins}
-        settings={settings}
-        adConfig={adConfig}
-        analyticsData={analyticsData}
-        loadingAnalytics={loadingAnalytics}
-        onRefreshAnalytics={fetchAdminAnalytics}
-        onDeleteCustomerOrder={handleDeleteCustomerOrder}
-        onResetAnalytics={handleResetAnalytics}
-        chatThreads={adminChatThreads}
-        totalUnreadMessages={adminUnreadMessages}
-        loadingMessages={loadingAdminMessages}
-        onRefreshMessages={fetchAdminMessages}
-        onMarkThreadRead={handleMarkThreadRead}
-        onReplyCustomerMessage={handleReplyCustomerMessage}
-        onDeleteChatThread={handleDeleteChatThread}
-        customersData={adminCustomersData}
-        loadingCustomers={loadingAdminCustomers}
-        onRefreshCustomers={fetchAdminCustomers}
-        onDeleteCustomer={handleDeleteCustomerAccount}
-        onClose={() => setIsAdminDashboardOpen(false)}
-        onLogout={handleAdminLogout}
-        onAddProduct={handleAddProduct}
-        onUpdateProduct={handleUpdateProduct}
-        onSetAllProductsPrice={handleSetAllProductsPrice}
-        onDeleteProduct={handleDeleteProduct}
-        onCreateSubAdmin={handleCreateSubAdmin}
-        onDeleteSubAdmin={handleDeleteSubAdmin}
-        onUpdateSettings={handleUpdateSettings}
-        onUpdateAdConfig={handleUpdateAdConfig}
-        onChangeAdminKey={handleChangeAdminKey}
-        onNotify={notify}
-      />
+      {/* Admin Management Dashboard — Zero-Flash Guard: NEVER mounts unless verified */}
+      {canRenderAdminDashboard && (
+        <AdminDashboard
+          isOpen={canRenderAdminDashboard}
+          session={adminSession}
+          products={products}
+          subAdmins={subAdmins}
+          settings={settings}
+          adConfig={adConfig}
+          analyticsData={analyticsData}
+          loadingAnalytics={loadingAnalytics}
+          onRefreshAnalytics={fetchAdminAnalytics}
+          onDeleteCustomerOrder={handleDeleteCustomerOrder}
+          onResetAnalytics={handleResetAnalytics}
+          chatThreads={adminChatThreads}
+          totalUnreadMessages={adminUnreadMessages}
+          loadingMessages={loadingAdminMessages}
+          onRefreshMessages={fetchAdminMessages}
+          onMarkThreadRead={handleMarkThreadRead}
+          onReplyCustomerMessage={handleReplyCustomerMessage}
+          onDeleteChatThread={handleDeleteChatThread}
+          customersData={adminCustomersData}
+          loadingCustomers={loadingAdminCustomers}
+          onRefreshCustomers={fetchAdminCustomers}
+          onDeleteCustomer={handleDeleteCustomerAccount}
+          onClose={() => setIsAdminDashboardOpen(false)}
+          onLogout={handleAdminLogout}
+          onAddProduct={handleAddProduct}
+          onUpdateProduct={handleUpdateProduct}
+          onSetAllProductsPrice={handleSetAllProductsPrice}
+          onDeleteProduct={handleDeleteProduct}
+          onCreateSubAdmin={handleCreateSubAdmin}
+          onUpdateSubAdmin={handleUpdateSubAdmin}
+          onDeleteSubAdmin={handleDeleteSubAdmin}
+          onUpdateSettings={handleUpdateSettings}
+          onUpdateAdConfig={handleUpdateAdConfig}
+          onNotify={notify}
+        />
+      )}
 
       {/* Fixed Bottom 4-Tab Navigation Bar (Home · Messages · Cart · Profile) */}
       <BottomNavBar

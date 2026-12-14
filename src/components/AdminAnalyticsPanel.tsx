@@ -18,6 +18,7 @@ import { AdminAnalyticsPayload } from '../types';
 interface AdminAnalyticsPanelProps {
   data: AdminAnalyticsPayload | null;
   loading: boolean;
+  canManageDestructive?: boolean;
   onRefresh: () => Promise<void> | void;
   onDeleteOrder: (orderId: string) => Promise<void> | void;
   onResetAnalytics: () => Promise<void> | void;
@@ -53,6 +54,7 @@ function formatEventLabel(type: string): string {
 export function AdminAnalyticsPanel({
   data,
   loading,
+  canManageDestructive = true,
   onRefresh,
   onDeleteOrder,
   onResetAnalytics,
@@ -166,37 +168,38 @@ export function AdminAnalyticsPanel({
             <span>Refresh Live Data</span>
           </button>
 
-          {!confirmReset ? (
-            <button
-              type="button"
-              onClick={() => setConfirmReset(true)}
-              className="inline-flex min-h-[38px] items-center gap-2 border border-[#2C2820] px-3.5 py-2 text-xs font-medium text-[#9D968B] transition-colors hover:border-rose-500/50 hover:text-rose-300 cursor-pointer"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset Counters</span>
-            </button>
-          ) : (
-            <div className="flex items-center gap-2 border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs">
-              <span className="text-rose-200">Reset visit/click counts?</span>
+          {canManageDestructive &&
+            (!confirmReset ? (
               <button
                 type="button"
-                onClick={() => {
-                  setConfirmReset(false);
-                  void onResetAnalytics();
-                }}
-                className="bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500 cursor-pointer"
+                onClick={() => setConfirmReset(true)}
+                className="inline-flex min-h-[38px] items-center gap-2 border border-[#2C2820] px-3.5 py-2 text-xs font-medium text-[#9D968B] transition-colors hover:border-rose-500/50 hover:text-rose-300 cursor-pointer"
               >
-                Confirm
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Reset Counters</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setConfirmReset(false)}
-                className="text-[#CFC8BC] hover:text-white cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
-          )}
+            ) : (
+              <div className="flex items-center gap-2 border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs">
+                <span className="text-rose-200">Reset visit/click counts?</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmReset(false);
+                    void onResetAnalytics();
+                  }}
+                  className="bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500 cursor-pointer"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="text-[#CFC8BC] hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ))}
         </div>
       </div>
 
@@ -477,14 +480,16 @@ export function AdminAnalyticsPanel({
                   <span className="font-serif text-lg font-medium text-[#E2C587] tabular-nums">
                     {formatPKR(order.totalPKR)}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => void onDeleteOrder(order.id)}
-                    aria-label={`Remove order ${order.orderRef}`}
-                    className="inline-flex h-8 w-8 items-center justify-center border border-[#26231D] text-[#9D968B] transition-colors hover:border-rose-500/50 hover:text-rose-300 cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  {canManageDestructive && (
+                    <button
+                      type="button"
+                      onClick={() => void onDeleteOrder(order.id)}
+                      aria-label={`Remove order ${order.orderRef}`}
+                      className="inline-flex h-8 w-8 items-center justify-center border border-[#26231D] text-[#9D968B] transition-colors hover:border-rose-500/50 hover:text-rose-300 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

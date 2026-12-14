@@ -1,7 +1,22 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDoc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getDocs,
+  getFirestore,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import { SubAdminPermissions } from './types';
 
 export const MAIN_ADMIN_EMAIL = 'ali.saqib45670@gmail.com';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
@@ -64,56 +79,162 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export function emailToSubAdminId(email: string): string {
-  return email
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, '_');
-}
-
 export function isMainAdminEmail(email?: string | null): boolean {
   return Boolean(email && email.trim().toLowerCase() === MAIN_ADMIN_EMAIL);
 }
 
-export async function fetchSubAdminRecord(
+/**
+ * Binds the Super Admin's exact Firebase UID immutably into Firestore `/superAdmin/config`
+ * on first Super Admin sign-in, and verifies it matches on every subsequent login.
+ */
+export async function ensureSuperAdminUidBound(
+  uid: string,
   email: string
-): Promise<{ exists: boolean; label?: string; email?: string }> {
-  const subDocId = emailToSubAdminId(email);
-  const ref = doc(db, 'subAdmins', subDocId);
-
-  // Ensure Firestore receives the fresh verified JWT immediately on brand-new devices
-  if (auth.currentUser) {
-    await auth.currentUser.getIdToken(true).catch(() => undefined);
-  }
-
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const snap = await getDocFromServer(ref);
-      if (snap.exists()) {
-        const data = snap.data() as { label?: string; email?: string };
-        return { exists: true, label: data.label, email: data.email };
+): Promise<{ boundUid: string }> {
+  const path = 'superAdmin/config';
+  const ref = doc(db, 'superAdmin', 'config');
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const data = snap.data() as { uid?: string };
+      if (data.uid && data.uid !== uid) {
+        throw new Error('Firebase UID does not match the registered Super Admin UID.');
       }
-      return { exists: false };
-    } catch (err) {
-      if (attempt === 0) {
-        await new Promise((resolve) => window.setTimeout(resolve, 400));
-        continue;
-      }
-      // Offline fallback to cached read if server is temporarily unreachable
-      try {
-        const cached = await getDoc(ref);
-        if (cached.exists()) {
-          const data = cached.data() as { label?: string; email?: string };
-          return { exists: true, label: data.label, email: data.email };
-        }
-        return { exists: false };
-      } catch {
-        throw err;
-      }
+      return { boundUid: data.uid || uid };
     }
-  }
 
-  return { exists: false };
+    await setDoc(ref, {
+      uid,
+      email: email.trim().toLowerCase(),
+      boundAt: serverTimestamp(),
+    });
+    return { boundUid: uid };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export interface FirestoreSubAdminRecord {
+  id: string;
+  username: string;
+  label: string;
+  passwordHash: string;
+  permissions: SubAdminPermissions;
+  active: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/**
+ * Persists a newly created Sub-Admin (with server-generated salted scrypt passwordHash — NEVER plain text)
+ * into the Firestore `subAdmins` collection. Strictly authorized to Super Admin UID via firestore.rules.
+ */
+export async function saveSubAdminToFirestore(
+  subAdmin: FirestoreSubAdminRecord,
+  superAdminUid: string
+): Promise<void> {
+  const path = `subAdmins/${subAdmin.id}`;
+  try {
+    await setDoc(doc(db, 'subAdmins', subAdmin.id), {
+      id: subAdmin.id,
+      username: subAdmin.username,
+      label: subAdmin.label,
+      passwordHash: subAdmin.passwordHash,
+      permissions: {
+        manageProducts: Boolean(subAdmin.permissions.manageProducts),
+        viewOrders: Boolean(subAdmin.permissions.viewOrders),
+        viewMessages: Boolean(subAdmin.permissions.viewMessages),
+        viewAnalytics: Boolean(subAdmin.permissions.viewAnalytics),
+      },
+      active: Boolean(subAdmin.active),
+      addedBy: superAdminUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateSubAdminInFirestore(
+  subAdminId: string,
+  updates: {
+    label?: string;
+    passwordHash?: string;
+    permissions?: SubAdminPermissions;
+    active?: boolean;
+  }
+): Promise<void> {
+  const path = `subAdmins/${subAdminId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof updates.label === 'string') payload.label = updates.label;
+    if (typeof updates.passwordHash === 'string') payload.passwordHash = updates.passwordHash;
+    if (updates.permissions) {
+      payload.permissions = {
+        manageProducts: Boolean(updates.permissions.manageProducts),
+        viewOrders: Boolean(updates.permissions.viewOrders),
+        viewMessages: Boolean(updates.permissions.viewMessages),
+        viewAnalytics: Boolean(updates.permissions.viewAnalytics),
+      };
+    }
+    if (typeof updates.active === 'boolean') payload.active = updates.active;
+
+    await updateDoc(doc(db, 'subAdmins', subAdminId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSubAdminFromFirestore(subAdminId: string): Promise<void> {
+  const path = `subAdmins/${subAdminId}`;
+  try {
+    await deleteDoc(doc(db, 'subAdmins', subAdminId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchAllSubAdminsFromFirestore(
+  superAdminUid: string
+): Promise<FirestoreSubAdminRecord[]> {
+  const path = 'subAdmins';
+  try {
+    const q = query(
+      collection(db, 'subAdmins'),
+      where('addedBy', '==', superAdminUid),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as Partial<FirestoreSubAdminRecord> & {
+          createdAt?: { toDate?: () => Date };
+          updatedAt?: { toDate?: () => Date };
+        };
+        if (!data.id || !data.username || !data.passwordHash) return null;
+        return {
+          id: data.id,
+          username: data.username,
+          label: data.label || data.username,
+          passwordHash: data.passwordHash,
+          permissions: {
+            manageProducts: Boolean(data.permissions?.manageProducts),
+            viewOrders: Boolean(data.permissions?.viewOrders),
+            viewMessages: Boolean(data.permissions?.viewMessages),
+            viewAnalytics: Boolean(data.permissions?.viewAnalytics),
+          },
+          active: data.active !== false,
+          createdAt: data.createdAt?.toDate ? data.createdAt.toDate().toISOString() : undefined,
+          updatedAt: data.updatedAt?.toDate ? data.updatedAt.toDate().toISOString() : undefined,
+        } as FirestoreSubAdminRecord;
+      })
+      .filter((item): item is FirestoreSubAdminRecord => item !== null);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
 }
 
 async function testConnection() {

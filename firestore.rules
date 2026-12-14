@@ -30,25 +30,64 @@ service cloud.firestore {
         && request.auth.token.email_verified == true;
     }
 
-    function isMainAdmin() {
+    function isBootstrapSuperAdminEmail() {
       return isVerifiedUser()
         && request.auth.token.email.lower() == 'ali.saqib45670@gmail.com';
     }
 
-    function currentUserEmailKey() {
-      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
-    }
-
-    function isSubAdmin() {
-      return isVerifiedUser()
-        && exists(/databases/$(database)/documents/subAdmins/$(currentUserEmailKey()));
-    }
-
-    function isCatalogEditor() {
-      return isMainAdmin() || isSubAdmin();
+    // Super Admin gate: requires Firebase verified auth + matching bound Firebase UID
+    function isSuperAdmin() {
+      return isBootstrapSuperAdminEmail()
+        && (
+          !exists(/databases/$(database)/documents/superAdmin/config)
+          || get(/databases/$(database)/documents/superAdmin/config).data.uid == request.auth.uid
+        );
     }
 
     // Entity validation blueprints
+    function isValidSuperAdminConfig(data) {
+      return data.keys().hasAll(['uid', 'email', 'boundAt'])
+        && data.keys().hasOnly(['uid', 'email', 'boundAt'])
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.email is string && data.email.lower() == 'ali.saqib45670@gmail.com' && data.email.size() <= 120
+        && data.boundAt is timestamp && data.boundAt == request.time;
+    }
+
+    function isValidSubAdminPermissions(perms) {
+      return perms is map
+        && perms.keys().hasAll(['manageProducts', 'viewOrders', 'viewMessages', 'viewAnalytics'])
+        && perms.keys().hasOnly(['manageProducts', 'viewOrders', 'viewMessages', 'viewAnalytics'])
+        && perms.manageProducts is bool
+        && perms.viewOrders is bool
+        && perms.viewMessages is bool
+        && perms.viewAnalytics is bool;
+    }
+
+    // Enforces salted scrypt hash format (<32-hex-salt>:<128-hex-key>) — plain text passwords are rejected!
+    function isValidSubAdmin(data, docId) {
+      return data.keys().hasAll([
+          'id', 'username', 'label', 'passwordHash', 'permissions',
+          'active', 'addedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'username', 'label', 'passwordHash', 'permissions',
+          'active', 'addedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == docId && isValidId(data.id)
+        && data.username is string
+        && data.username.size() >= 3 && data.username.size() <= 40
+        && data.username.matches('^[a-z0-9._-]+$')
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
+        && data.passwordHash is string
+        && data.passwordHash.size() >= 60 && data.passwordHash.size() <= 256
+        && data.passwordHash.matches('^[a-f0-9]{32}:[a-f0-9]{128}$')
+        && isValidSubAdminPermissions(data.permissions)
+        && data.active is bool
+        && data.addedBy is string && data.addedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidProduct(data, docId) {
       return data.keys().hasAll([
           'id', 'name', 'price', 'category', 'size', 'image',
@@ -158,27 +197,51 @@ service cloud.firestore {
         && data.createdAt is timestamp && data.createdAt == request.time;
     }
 
-    function isValidSubAdmin(data, docId) {
-      return data.keys().hasAll(['id', 'email', 'label', 'addedBy', 'createdAt'])
-        && data.keys().hasOnly(['id', 'email', 'label', 'addedBy', 'createdAt'])
-        && data.id is string && data.id == docId && isValidId(data.id)
-        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
-        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
-        && data.addedBy is string && data.addedBy == request.auth.uid
-        && data.createdAt is timestamp && data.createdAt == request.time;
+    // 0. Super Admin UID Lock Singleton: immutable once bound to Super Admin's Firebase UID
+    match /superAdmin/{configId} {
+      allow get: if isSuperAdmin() && configId == 'config';
+      allow list: if false;
+      allow create: if isBootstrapSuperAdminEmail()
+        && configId == 'config'
+        && isValidSuperAdminConfig(incoming());
+      allow update: if false;
+      allow delete: if false;
     }
 
-    // 1. Products Collection: Public storefront catalog; Main Admin & Sub-Admins can manage
+    // 1. Sub-Admins Collection (Non-Firebase Auth): Strictly Super Admin ONLY!
+    // Stores Username, Salted Scrypt Password Hash (never plain text), Permissions, and Active/Inactive status.
+    match /subAdmins/{subAdminId} {
+      allow get: if isSuperAdmin() && isValidId(subAdminId);
+      allow list: if isSuperAdmin() && resource.data.addedBy == request.auth.uid;
+      allow create: if isSuperAdmin()
+        && isValidId(subAdminId)
+        && isValidSubAdmin(incoming(), subAdminId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin()
+        && isValidId(subAdminId)
+        && isValidSubAdmin(incoming(), subAdminId)
+        && incoming().id == existing().id
+        && incoming().username == existing().username
+        && incoming().addedBy == existing().addedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'label', 'passwordHash', 'permissions', 'active', 'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin() && isValidId(subAdminId);
+    }
+
+    // 2. Products Collection: Public storefront catalog; Super Admin write
     match /products/{productId} {
       allow get: if isValidId(productId);
       allow list: if resource.data.price > 0 && resource.data.price <= 10000000;
-      allow create: if isVerifiedUser()
+      allow create: if isSuperAdmin()
         && isValidId(productId)
         && isValidProduct(incoming(), productId)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && isCatalogEditor();
-      allow update: if isVerifiedUser()
+        && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin()
         && isValidId(productId)
         && isValidProduct(incoming(), productId)
         && incoming().createdAt == existing().createdAt
@@ -187,53 +250,46 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'price', 'category', 'size', 'image', 'description',
           'notes', 'longevity', 'imageTone', 'updatedAt', 'updatedBy'
-        ])
-        && isCatalogEditor();
-      allow delete: if isVerifiedUser()
-        && isValidId(productId)
-        && isCatalogEditor();
+        ]);
+      allow delete: if isSuperAdmin() && isValidId(productId);
     }
 
-    // 2. Store Config Singleton: Public get for storefront contact/bank; Main Admin ONLY write
+    // 3. Store Config Singleton: Public get for storefront contact/bank; Super Admin ONLY write
     match /storeConfig/{configId} {
       allow get: if configId == 'public';
       allow list: if false;
-      allow create: if isVerifiedUser()
+      allow create: if isSuperAdmin()
         && configId == 'public'
-        && isValidStoreConfig(incoming())
-        && isMainAdmin();
-      allow update: if isVerifiedUser()
+        && isValidStoreConfig(incoming());
+      allow update: if isSuperAdmin()
         && configId == 'public'
         && isValidStoreConfig(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'whatsappNumber', 'bankName', 'bankAccountTitle', 'bankAccountNumber',
           'walletName', 'walletNumber', 'instagramHandle', 'email', 'city',
           'updatedAt', 'updatedBy'
-        ])
-        && isMainAdmin();
-      allow delete: if isVerifiedUser() && configId == 'public' && isMainAdmin();
+        ]);
+      allow delete: if isSuperAdmin() && configId == 'public';
     }
 
-    // 3. Ad Config Singleton: Public get for visitors & server SSR head injection; Main Admin ONLY write
+    // 4. Ad Config Singleton: Public get; Super Admin ONLY write
     match /adConfig/{configId} {
       allow get: if configId == 'public';
       allow list: if false;
-      allow create: if isVerifiedUser()
+      allow create: if isSuperAdmin()
         && configId == 'public'
-        && isValidAdConfig(incoming())
-        && isMainAdmin();
-      allow update: if isVerifiedUser()
+        && isValidAdConfig(incoming());
+      allow update: if isSuperAdmin()
         && configId == 'public'
         && isValidAdConfig(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'enabled', 'showSlotGuides', 'adsenseClientId', 'adsTxt',
           'headCode', 'bodyCode', 'slots', 'updatedAt', 'updatedBy'
-        ])
-        && isMainAdmin();
-      allow delete: if isVerifiedUser() && configId == 'public' && isMainAdmin();
+        ]);
+      allow delete: if isSuperAdmin() && configId == 'public';
     }
 
-    // 4. Reviews Collection: Public read; verified signed-in users can create their own review; Main Admin or author can delete
+    // 5. Reviews Collection: Public read; verified signed-in users create; Super Admin or author delete
     match /reviews/{reviewId} {
       allow get: if isValidId(reviewId);
       allow list: if resource.data.rating >= 1 && resource.data.rating <= 5;
@@ -243,23 +299,7 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if isVerifiedUser()
         && isValidId(reviewId)
-        && (isMainAdmin() || existing().authorUid == request.auth.uid);
-    }
-
-    // 5. Sub-Admins Collection: PII isolated; Main Admin manages all; user can only check their own doc
-    match /subAdmins/{subAdminId} {
-      allow get: if isVerifiedUser()
-        && isValidId(subAdminId)
-        && (isMainAdmin() || subAdminId == currentUserEmailKey());
-      allow list: if isMainAdmin() && resource.data.addedBy == request.auth.uid;
-      allow create: if isVerifiedUser()
-        && isValidId(subAdminId)
-        && isValidSubAdmin(incoming(), subAdminId)
-        && isMainAdmin();
-      allow update: if false;
-      allow delete: if isVerifiedUser()
-        && isValidId(subAdminId)
-        && isMainAdmin();
+        && (isSuperAdmin() || existing().authorUid == request.auth.uid);
     }
   }
 }

@@ -5,7 +5,7 @@ import {
   signOut,
   User as FirebaseUser,
 } from 'firebase/auth';
-import { Search, X } from 'lucide-react';
+import { Loader2, Search, X } from 'lucide-react';
 import { AdSlot, GlobalAdScripts } from './components/AdManager';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AdminLoginModal } from './components/AdminLoginModal';
@@ -106,17 +106,24 @@ export default function App() {
   const [adminCustomersData, setAdminCustomersData] = useState<AdminCustomersPayload | null>(null);
   const [loadingAdminCustomers, setLoadingAdminCustomers] = useState(false);
 
-  // Admin Session & Bearer Token (held strictly in JS memory, never in localStorage/sessionStorage)
+  // SINGLE Admin Auth Source of Truth (ZERO duplicate checks, ZERO fighting!)
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
-
-  // Live Firebase Auth State for Zero-Flash Super Admin Guard & Instant Auto-Login
-  const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
+  const [adminAuthStatus, setAdminAuthStatus] = useState<'loading' | 'unauthenticated' | 'verified'>('loading');
+  const [isAdminOpen, setIsAdminOpen] = useState(() => isAdminUrlRequested());
+  const [adminLoginInitialMode, setAdminLoginInitialMode] = useState<'main' | 'sub'>(() =>
+    getRequestedAdminMode()
+  );
   const [firebaseUserUid, setFirebaseUserUid] = useState<string | null>(null);
   const [lastAttemptedAdminUid, setLastAttemptedAdminUid] = useState<string | null>(null);
-  const [adminLoginExternalError, setAdminLoginExternalError] = useState('');
-  const [isAutoVerifyingAdmin, setIsAutoVerifyingAdmin] = useState(false);
-  const autoVerifyInFlightRef = useRef<string | null>(null);
+  const [adminLoginError, setAdminLoginError] = useState('');
+
+  // Refs so the SINGLE onAuthStateChanged listener never re-subscribes or repeats toasts
+  const adminSessionRef = useRef<AdminSession | null>(null);
+  const adminTokenRef = useRef<string | null>(null);
+  const isAdminOpenRef = useRef<boolean>(isAdminOpen);
+  const verifyInFlightUidRef = useRef<string | null>(null);
+  const verifiedToastShownForUidRef = useRef<string | null>(null);
 
   // Customer Account Session & Bearer Token (held strictly in JS memory, never in localStorage/sessionStorage)
   const [customerToken, setCustomerToken] = useState<string | null>(null);
@@ -139,11 +146,6 @@ export default function App() {
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [profilePromptReason, setProfilePromptReason] = useState<string | null>(null);
   const [returnToChatAfterAuth, setReturnToChatAfterAuth] = useState(false);
-  const [isAdminLoginOpen, setIsAdminLoginOpen] = useState(() => isAdminUrlRequested());
-  const [adminLoginInitialMode, setAdminLoginInitialMode] = useState<'main' | 'sub'>(() =>
-    getRequestedAdminMode()
-  );
-  const [isAdminDashboardOpen, setIsAdminDashboardOpen] = useState(false);
   const [activeLegalDoc, setActiveLegalDoc] = useState<LegalDocType>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -229,34 +231,45 @@ export default function App() {
     return () => window.removeEventListener('focus', handleFocus);
   }, [fetchStorefront]);
 
-  // Fast (<2s) Firebase Super Admin token exchange helper
-  const exchangeSuperAdminToken = useCallback(
-    async (
-      firebaseUser: FirebaseUser,
-      options: { openDashboardOnSuccess?: boolean; showErrors?: boolean } = {}
-    ): Promise<boolean> => {
-      const { openDashboardOnSuccess = false, showErrors = false } = options;
+  useEffect(() => {
+    adminSessionRef.current = adminSession;
+    adminTokenRef.current = adminToken;
+    isAdminOpenRef.current = isAdminOpen;
+  }, [adminSession, adminToken, isAdminOpen]);
 
+  // SINGLE verification function for Super Admin — called ONLY from App.tsx's single onAuthStateChanged
+  const verifySuperAdminOnce = useCallback(
+    async (firebaseUser: FirebaseUser, notifyIfWrong: boolean) => {
       setLastAttemptedAdminUid(firebaseUser.uid);
 
-      // Instant check — never wait or hang for wrong Gmail
+      // Instant check — wrong Gmail NEVER hangs on Loading
       if (!isMainAdminEmail(firebaseUser.email)) {
-        if (showErrors) {
-          await signOut(auth).catch(() => undefined);
-          setAdminLoginExternalError('UID Mismatch — Ye Gmail Super Admin nahi hai');
-          setIsAdminLoginOpen(true);
+        if (notifyIfWrong) {
+          setAdminLoginError('UID Mismatch — Ye Gmail Super Admin nahi hai');
+          setAdminAuthStatus('unauthenticated');
           notify('error', 'UID Mismatch', 'Ye Gmail Super Admin nahi hai');
+          void signOut(auth).catch(() => undefined);
+        } else if (adminSessionRef.current?.role !== 'sub') {
+          setAdminAuthStatus('unauthenticated');
         }
-        return false;
+        return;
       }
 
-      if (autoVerifyInFlightRef.current === firebaseUser.uid) {
-        return false;
+      // Already verified for this exact UID -> switch cleanly to verified (ZERO re-fetch, ZERO duplicate toast)
+      if (
+        adminTokenRef.current &&
+        adminSessionRef.current?.role === 'main' &&
+        adminSessionRef.current.firebaseUid === firebaseUser.uid
+      ) {
+        setAdminAuthStatus('verified');
+        return;
       }
-      autoVerifyInFlightRef.current = firebaseUser.uid;
-      if (openDashboardOnSuccess) {
-        setIsAutoVerifyingAdmin(true);
+
+      if (verifyInFlightUidRef.current === firebaseUser.uid) {
+        return;
       }
+      verifyInFlightUidRef.current = firebaseUser.uid;
+      setAdminAuthStatus('loading');
 
       const controller = new AbortController();
       const timeoutId = window.setTimeout(() => controller.abort(), 1900);
@@ -276,65 +289,56 @@ export default function App() {
         };
 
         if (!res.ok || !payload.token || !payload.session) {
-          if (res.status === 403 && showErrors) {
-            await signOut(auth).catch(() => undefined);
-            setAdminLoginExternalError('UID Mismatch — Ye Gmail Super Admin nahi hai');
-            setIsAdminLoginOpen(true);
-            notify('error', 'UID Mismatch', 'Ye Gmail Super Admin nahi hai');
-          } else if (showErrors) {
-            const msg = payload.error || 'Firebase verification fail ho gayi. Dobara try karein.';
-            setAdminLoginExternalError(msg);
-            setIsAdminLoginOpen(true);
+          if (res.status === 403) {
+            setAdminLoginError('UID Mismatch — Ye Gmail Super Admin nahi hai');
+            setAdminAuthStatus('unauthenticated');
+            if (notifyIfWrong) {
+              notify('error', 'UID Mismatch', 'Ye Gmail Super Admin nahi hai');
+            }
+            void signOut(auth).catch(() => undefined);
+          } else {
+            setAdminLoginError(payload.error || 'Firebase verification fail ho gayi. Dobara try karein.');
+            setAdminAuthStatus('unauthenticated');
           }
-          return false;
+          return;
         }
 
-        // Bind exact Firebase UID in Firestore in background (never block dashboard opening!)
+        // Bind exact Firebase UID in Firestore in background (never blocks UI)
         void ensureSuperAdminUidBound(firebaseUser.uid, firebaseUser.email || '').catch(
           () => undefined
         );
 
-        setFirebaseUserUid(firebaseUser.uid);
-        setFirebaseAuthReady(true);
+        adminTokenRef.current = payload.token;
+        adminSessionRef.current = payload.session;
         setAdminToken(payload.token);
         setAdminSession(payload.session);
-        setAdminLoginExternalError('');
-        if (openDashboardOnSuccess) {
-          setIsAdminLoginOpen(false);
-          setIsAdminDashboardOpen(true);
+        setAdminLoginError('');
+        setAdminAuthStatus('verified');
+
+        // Show "Super Admin Verified" toast strictly ONCE per login session
+        if (verifiedToastShownForUidRef.current !== firebaseUser.uid) {
+          verifiedToastShownForUidRef.current = firebaseUser.uid;
+          if (isAdminOpenRef.current) {
+            notify('success', 'Super Admin Verified', 'Admin Dashboard open ho gaya hai.');
+          }
         }
-        return true;
       } catch (err) {
-        if (showErrors) {
-          const isTimeout = err instanceof DOMException && err.name === 'AbortError';
-          const msg = isTimeout
-            ? 'Verification timeout (2s). Dobara click karein.'
-            : 'Server se connection nahi ho saka. Dobara try karein.';
-          setAdminLoginExternalError(msg);
-          setIsAdminLoginOpen(true);
-        }
-        return false;
+        const isTimeout = err instanceof DOMException && err.name === 'AbortError';
+        setAdminLoginError(
+          isTimeout
+            ? 'Verification timeout (2s). Dobara try karein.'
+            : 'Server se connection nahi ho saka. Dobara try karein.'
+        );
+        setAdminAuthStatus('unauthenticated');
       } finally {
         window.clearTimeout(timeoutId);
-        autoVerifyInFlightRef.current = null;
-        if (openDashboardOnSuccess) {
-          setIsAutoVerifyingAdmin(false);
-        }
+        verifyInFlightUidRef.current = null;
       }
     },
     [notify]
   );
 
-  const adminSessionRef = useRef<AdminSession | null>(adminSession);
-  const adminTokenRef = useRef<string | null>(adminToken);
-  const isAdminLoginOpenRef = useRef<boolean>(isAdminLoginOpen);
-  useEffect(() => {
-    adminSessionRef.current = adminSession;
-    adminTokenRef.current = adminToken;
-    isAdminLoginOpenRef.current = isAdminLoginOpen;
-  }, [adminSession, adminToken, isAdminLoginOpen]);
-
-  // Handle Mobile Google Redirect Return + Live Firebase Auth Observer
+  // SINGLE onAuthStateChanged listener at the top of App — mounted ONCE for the entire app lifetime
   useEffect(() => {
     let hadPendingRedirect = false;
     try {
@@ -342,93 +346,38 @@ export default function App() {
       if (hadPendingRedirect) {
         window.sessionStorage.removeItem(ADMIN_REDIRECT_PENDING_KEY);
         setShowIntro(false);
-        setIsAdminLoginOpen(true);
+        setIsAdminOpen(true);
+        setAdminAuthStatus('loading');
       }
     } catch {
       // Ignore storage errors
     }
 
-    // Surface any mobile redirect errors cleanly in debug box (never hang)
+    // Surface any mobile redirect errors cleanly in debug box
     void getRedirectResult(auth).catch((err: unknown) => {
       const msg =
         err instanceof Error && err.message
           ? err.message
           : 'Google redirect login fail ho gaya.';
-      setAdminLoginExternalError(msg);
-      setIsAutoVerifyingAdmin(false);
-      if (hadPendingRedirect) {
-        setIsAdminLoginOpen(true);
-      }
+      setAdminLoginError(msg);
+      setAdminAuthStatus('unauthenticated');
     });
 
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setFirebaseUserUid(user ? user.uid : null);
-      setFirebaseAuthReady(true);
 
-      const wantsAdminNow =
-        hadPendingRedirect || isAdminUrlRequested() || isAdminLoginOpenRef.current;
+      const userWantsAdmin =
+        hadPendingRedirect || isAdminUrlRequested() || isAdminOpenRef.current;
 
       if (!user) {
-        if (hadPendingRedirect) {
-          hadPendingRedirect = false;
-          setIsAutoVerifyingAdmin(false);
-        }
-        if (adminSessionRef.current?.role === 'main') {
-          setAdminToken(null);
-          setAdminSession(null);
-          setSubAdmins([]);
-          setAnalyticsData(null);
-          setAdminChatThreads([]);
-          setAdminUnreadMessages(0);
-          setAdminCustomersData(null);
-          setIsAdminDashboardOpen(false);
-        }
-        return;
-      }
-
-      // User IS logged in via Firebase
-      if (isMainAdminEmail(user.email)) {
-        const alreadyVerified =
-          Boolean(adminTokenRef.current) &&
-          adminSessionRef.current?.role === 'main' &&
-          adminSessionRef.current.firebaseUid === user.uid;
-
-        if (alreadyVerified) {
-          if (wantsAdminNow) {
-            hadPendingRedirect = false;
-            setIsAdminLoginOpen(false);
-            setIsAdminDashboardOpen(true);
-          }
+        hadPendingRedirect = false;
+        // Keep active Sub-Admin session untouched; clear Super Admin session immediately
+        if (adminSessionRef.current?.role === 'sub' && adminTokenRef.current) {
+          setAdminAuthStatus('verified');
           return;
         }
-
-        // Auto-verify immediately — if user wants admin open, open dashboard straight away!
-        const shouldOpen = wantsAdminNow;
-        hadPendingRedirect = false;
-        void exchangeSuperAdminToken(user, {
-          openDashboardOnSuccess: shouldOpen,
-          showErrors: shouldOpen,
-        });
-      } else if (wantsAdminNow) {
-        // Non-Super-Admin Google account tried to log into Admin -> show UID & instant error!
-        hadPendingRedirect = false;
-        setLastAttemptedAdminUid(user.uid);
-        setIsAutoVerifyingAdmin(false);
-        setAdminLoginExternalError('UID Mismatch — Ye Gmail Super Admin nahi hai');
-        setIsAdminLoginOpen(true);
-        void signOut(auth).catch(() => undefined);
-      }
-    });
-
-    return () => unsubscribe();
-  }, [exchangeSuperAdminToken]);
-
-  useEffect(() => {
-    if (!firebaseAuthReady) return;
-    if (adminSession?.role === 'main') {
-      const liveUid = firebaseUserUid || auth.currentUser?.uid || null;
-      const uidMatches = Boolean(liveUid && adminSession.firebaseUid === liveUid);
-      if (!uidMatches) {
+        adminTokenRef.current = null;
+        adminSessionRef.current = null;
         setAdminToken(null);
         setAdminSession(null);
         setSubAdmins([]);
@@ -436,10 +385,17 @@ export default function App() {
         setAdminChatThreads([]);
         setAdminUnreadMessages(0);
         setAdminCustomersData(null);
-        setIsAdminDashboardOpen(false);
+        setAdminAuthStatus('unauthenticated');
+        return;
       }
-    }
-  }, [firebaseAuthReady, firebaseUserUid, adminSession]);
+
+      // Firebase user is logged in -> run SINGLE verification
+      hadPendingRedirect = false;
+      void verifySuperAdminOnce(user, userWantsAdmin);
+    });
+
+    return () => unsubscribe();
+  }, [verifySuperAdminOnce]);
 
   // Listen for direct /admin or #admin URL changes
   useEffect(() => {
@@ -447,22 +403,7 @@ export default function App() {
       if (isAdminUrlRequested()) {
         setAdminLoginInitialMode(getRequestedAdminMode());
         setShowIntro(false);
-        const liveUid = firebaseUserUid || auth.currentUser?.uid || null;
-        const isSuperAdminVerified =
-          adminSession?.role === 'main' &&
-          firebaseAuthReady &&
-          Boolean(liveUid) &&
-          adminSession.firebaseUid === liveUid;
-        if (adminToken && (adminSession?.role === 'sub' || isSuperAdminVerified)) {
-          setIsAdminDashboardOpen(true);
-        } else if (auth.currentUser && isMainAdminEmail(auth.currentUser.email)) {
-          void exchangeSuperAdminToken(auth.currentUser, {
-            openDashboardOnSuccess: true,
-            showErrors: true,
-          });
-        } else {
-          setIsAdminLoginOpen(true);
-        }
+        setIsAdminOpen(true);
       }
     };
 
@@ -472,33 +413,56 @@ export default function App() {
       window.removeEventListener('hashchange', handleUrlAdminTrigger);
       window.removeEventListener('popstate', handleUrlAdminTrigger);
     };
-  }, [adminSession, adminToken, firebaseAuthReady, firebaseUserUid, exchangeSuperAdminToken]);
+  }, []);
 
-  // Authenticated Admin API Helper
+  // Authenticated Admin API Helper — sends stateless X-Firebase-Token for Super Admin so serverless instances never 401-bounce
   const adminFetch = useCallback(
     async <T,>(url: string, options: RequestInit = {}): Promise<{ ok: boolean; data?: T; error?: string }> => {
-      if (!adminToken) {
+      const token = adminTokenRef.current || adminToken;
+      if (!token) {
         return { ok: false, error: 'Please sign in to Admin Dashboard first.' };
+      }
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+
+      if (adminSessionRef.current?.role === 'main' && auth.currentUser) {
+        try {
+          const fbIdToken = await auth.currentUser.getIdToken();
+          if (fbIdToken) {
+            headers['X-Firebase-Token'] = fbIdToken;
+          }
+        } catch {
+          // Proceed with Bearer token
+        }
       }
 
       try {
         const res = await fetch(url, {
           ...options,
           headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${adminToken}`,
-            ...(options.headers || {}),
+            ...headers,
+            ...(options.headers as Record<string, string> | undefined),
           },
         });
 
         const payload = (await res.json().catch(() => ({}))) as T & { error?: string };
 
         if (res.status === 401) {
-          setAdminToken(null);
-          setAdminSession(null);
-          setSubAdmins([]);
-          setIsAdminDashboardOpen(false);
-          setIsAdminLoginOpen(true);
+          // Only bounce Sub-Admin or truly signed-out Super Admin back to Gate
+          const isStillLiveSuperAdmin =
+            adminSessionRef.current?.role === 'main' &&
+            Boolean(auth.currentUser && isMainAdminEmail(auth.currentUser.email));
+          if (!isStillLiveSuperAdmin) {
+            adminTokenRef.current = null;
+            adminSessionRef.current = null;
+            setAdminToken(null);
+            setAdminSession(null);
+            setSubAdmins([]);
+            setAdminAuthStatus('unauthenticated');
+          }
           return {
             ok: false,
             error: payload.error || 'Session expired. Please sign in again.',
@@ -1068,48 +1032,28 @@ export default function App() {
     [notify]
   );
 
-  // Strict Zero-Flash Admin Panel Gate
-  const activeFirebaseUid = firebaseUserUid || auth.currentUser?.uid || null;
-  const isVerifiedSuperAdminSession =
-    adminSession?.role === 'main' &&
-    firebaseAuthReady &&
-    Boolean(activeFirebaseUid) &&
-    adminSession.firebaseUid === activeFirebaseUid;
-
-  const canRenderAdminDashboard =
-    firebaseAuthReady &&
-    isAdminDashboardOpen &&
-    Boolean(adminToken) &&
-    Boolean(adminSession) &&
-    (adminSession?.role === 'sub' || isVerifiedSuperAdminSession);
-
-  // Admin Modal Orchestration — If already logged in as Super Admin, open dashboard directly!
+  // SINGLE Admin Panel Open / Sub-Admin Success Handlers (NO competing states)
   const handleOpenAdmin = () => {
-    if (adminToken && (adminSession?.role === 'sub' || isVerifiedSuperAdminSession)) {
-      setIsAdminDashboardOpen(true);
-      return;
-    }
-    if (auth.currentUser && isMainAdminEmail(auth.currentUser.email)) {
-      void exchangeSuperAdminToken(auth.currentUser, {
-        openDashboardOnSuccess: true,
-        showErrors: true,
-      });
-      return;
-    }
     setAdminLoginInitialMode('main');
-    setIsAdminLoginOpen(true);
+    setIsAdminOpen(true);
+    // If Firebase user is already logged in as Super Admin but hasn't verified yet, verify now
+    if (
+      adminAuthStatus !== 'verified' &&
+      auth.currentUser &&
+      isMainAdminEmail(auth.currentUser.email)
+    ) {
+      void verifySuperAdminOnce(auth.currentUser, true);
+    }
   };
 
-  const handleAdminLoginSuccess = (token: string, session: AdminSession) => {
-    if (session.role === 'main' && session.firebaseUid) {
-      setFirebaseUserUid(session.firebaseUid);
-      setFirebaseAuthReady(true);
-    }
+  const handleSubAdminLoginSuccess = (token: string, session: AdminSession) => {
+    adminTokenRef.current = token;
+    adminSessionRef.current = session;
     setAdminToken(token);
     setAdminSession(session);
-    setAdminLoginExternalError('');
-    setIsAdminLoginOpen(false);
-    setIsAdminDashboardOpen(true);
+    setAdminLoginError('');
+    setAdminAuthStatus('verified');
+    setIsAdminOpen(true);
   };
 
   // Main Admin ONLY: Customer Messages Inbox Actions
@@ -1277,15 +1221,19 @@ export default function App() {
 
   const handleAdminLogout = async () => {
     const wasMainAdmin = adminSession?.role === 'main';
-    if (adminToken) {
+    const activeToken = adminTokenRef.current || adminToken;
+    if (activeToken) {
       await fetch('/api/admin/logout', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${adminToken}` },
+        headers: { Authorization: `Bearer ${activeToken}` },
       }).catch(() => undefined);
     }
     if (wasMainAdmin) {
+      verifiedToastShownForUidRef.current = null;
       await signOut(auth).catch(() => undefined);
     }
+    adminTokenRef.current = null;
+    adminSessionRef.current = null;
     setAdminToken(null);
     setAdminSession(null);
     setSubAdmins([]);
@@ -1293,7 +1241,8 @@ export default function App() {
     setAdminChatThreads([]);
     setAdminUnreadMessages(0);
     setAdminCustomersData(null);
-    setIsAdminDashboardOpen(false);
+    setAdminAuthStatus('unauthenticated');
+    setIsAdminOpen(false);
     notify('info', 'Signed out', 'You have been logged out of the Admin Dashboard.');
   };
 
@@ -1565,24 +1514,39 @@ export default function App() {
         onClose={() => setActiveLegalDoc(null)}
       />
 
-      {/* Admin Security Gate Modal (Super Admin Firebase Auth + Sub-Admin Username/Password) */}
-      <AdminLoginModal
-        isOpen={isAdminLoginOpen}
-        initialMode={adminLoginInitialMode}
-        externalError={adminLoginExternalError}
-        loggedInUid={activeFirebaseUid}
-        lastAttemptedUid={lastAttemptedAdminUid}
-        isAutoVerifying={isAutoVerifyingAdmin}
-        onClearExternalError={() => setAdminLoginExternalError('')}
-        onClose={() => setIsAdminLoginOpen(false)}
-        onLoginSuccess={handleAdminLoginSuccess}
-        onNotify={notify}
-      />
+      {/* SINGLE MUTUALLY-EXCLUSIVE ADMIN ROUTER:
+          1) loading === true  -> ONLY "Loading..." (neither Gate nor Dashboard mounted)
+          2) verified          -> ONLY Dashboard (Gate completely unmounted)
+          3) unauthenticated   -> ONLY Gate (Dashboard completely unmounted) */}
+      {isAdminOpen && adminAuthStatus === 'loading' && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="flex flex-col items-center gap-3 border border-[#26231D] bg-[#0B0B0E] px-8 py-6 shadow-2xl">
+            <Loader2 className="h-6 w-6 animate-spin text-[#C9A45C]" />
+            <p className="font-serif text-base text-[#F5F1E8]">Loading...</p>
+          </div>
+        </div>
+      )}
 
-      {/* Admin Management Dashboard — Zero-Flash Guard: NEVER mounts unless verified */}
-      {canRenderAdminDashboard && (
+      {isAdminOpen && adminAuthStatus === 'unauthenticated' && (
+        <AdminLoginModal
+          initialMode={adminLoginInitialMode}
+          externalError={adminLoginError}
+          loggedInUid={firebaseUserUid}
+          lastAttemptedUid={lastAttemptedAdminUid}
+          onClearExternalError={() => setAdminLoginError('')}
+          onClose={() => setIsAdminOpen(false)}
+          onSubAdminLoginSuccess={handleSubAdminLoginSuccess}
+          onNotify={notify}
+        />
+      )}
+
+      {isAdminOpen && adminAuthStatus === 'verified' && adminSession && (
         <AdminDashboard
-          isOpen={canRenderAdminDashboard}
+          isOpen
           session={adminSession}
           products={products}
           subAdmins={subAdmins}
@@ -1604,7 +1568,7 @@ export default function App() {
           loadingCustomers={loadingAdminCustomers}
           onRefreshCustomers={fetchAdminCustomers}
           onDeleteCustomer={handleDeleteCustomerAccount}
-          onClose={() => setIsAdminDashboardOpen(false)}
+          onClose={() => setIsAdminOpen(false)}
           onLogout={handleAdminLogout}
           onAddProduct={handleAddProduct}
           onUpdateProduct={handleUpdateProduct}

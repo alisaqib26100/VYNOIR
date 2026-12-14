@@ -30,7 +30,7 @@ export function AdminLoginModal({
   // Main Admin Key State
   const [checkingStatus, setCheckingStatus] = useState(true);
   const [adminKeyConfigured, setAdminKeyConfigured] = useState(true);
-  const [canClaimKey, setCanClaimKey] = useState(false);
+  const [needsPermanentEnvTip, setNeedsPermanentEnvTip] = useState(false);
   const [adminKey, setAdminKey] = useState('');
   const [confirmAdminKey, setConfirmAdminKey] = useState('');
   const [showAdminKey, setShowAdminKey] = useState(false);
@@ -58,11 +58,14 @@ export function AdminLoginModal({
         if (!res.ok) return;
         const data = (await res.json().catch(() => ({}))) as {
           adminKeyConfigured?: boolean;
-          canClaimKey?: boolean;
+          adminKeyManagedByEnv?: boolean;
+          storageMode?: string;
         };
         if (active && typeof data.adminKeyConfigured === 'boolean') {
           setAdminKeyConfigured(data.adminKeyConfigured);
-          setCanClaimKey(Boolean(data.canClaimKey));
+          setNeedsPermanentEnvTip(
+            data.storageMode === 'ephemeral_vercel' && !data.adminKeyManagedByEnv
+          );
         }
       } catch {
         // Default to standard Admin Key login input
@@ -294,31 +297,6 @@ export function AdminLoginModal({
               <Loader2 className="h-4 w-4 animate-spin text-[#C9A45C]" />
               <span>Loading Admin Gate...</span>
             </div>
-          ) : !adminKeyConfigured && !canClaimKey ? (
-            <div className="mt-5 space-y-4">
-              <div className="flex items-start gap-3 border border-[#C9A45C]/45 bg-[#14110B] p-4 text-xs leading-relaxed text-[#E2C587]">
-                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#C9A45C]" />
-                <div className="space-y-2">
-                  <p className="font-semibold text-[#F5F1E8]">
-                    Permanent Admin Lock Required (Vercel Hosting)
-                  </p>
-                  <p className="text-[#CFC8BC]">
-                    Security ke liye open setup band rakha gaya hai taake koi aur aapki Admin Key
-                    reset na kar sake. Ek baar Vercel Dashboard me ye 2 cheezein add karein:
-                  </p>
-                  <ol className="list-decimal space-y-1 pl-4 text-[#CFC8BC]">
-                    <li>
-                      Vercel → Settings → Environment Variables me{' '}
-                      <code className="text-[#E2C587]">ADMIN_KEY</code> set karein (e.g. apni permanent key) aur Redeploy karein.
-                    </li>
-                    <li>
-                      Vercel → Storage me free <strong className="text-[#F5F1E8]">Upstash Redis</strong>{' '}
-                      connect karein taake photos aur Sub-Admins hamesha save rahein.
-                    </li>
-                  </ol>
-                </div>
-              </div>
-            </div>
           ) : (
             <form onSubmit={handleMainAdminSubmit} className="mt-5 space-y-4">
               <div className="flex items-start gap-3 border border-[#1E1C17] bg-[#101014] p-3.5 text-xs leading-relaxed text-[#CFC8BC]">
@@ -425,6 +403,14 @@ export function AdminLoginModal({
                   </>
                 )}
               </button>
+
+              {needsPermanentEnvTip && (
+                <p className="border border-[#26231D] bg-[#09090C] px-3 py-2.5 text-[11px] leading-relaxed text-[#9D968B]">
+                  Tip: Vercel restarts ke baad bhi key hamesha lock rakhne ke liye Vercel Settings →
+                  Environment Variables me <code className="text-[#E2C587]">ADMIN_KEY</code> add
+                  karein (aur permanent photos/Sub-Admins ke liye Upstash Redis connect karein).
+                </p>
+              )}
             </form>
           )
         ) : (

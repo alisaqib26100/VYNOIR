@@ -388,6 +388,7 @@ function getRedisCredentials(): { url: string; token: string } | null {
   const rawUrl = (
     process.env.UPSTASH_REDIS_REST_URL ||
     process.env.KV_REST_API_URL ||
+    process.env.STORAGE_REST_API_URL ||
     ''
   )
     .trim()
@@ -395,6 +396,7 @@ function getRedisCredentials(): { url: string; token: string } | null {
   const token = (
     process.env.UPSTASH_REDIS_REST_TOKEN ||
     process.env.KV_REST_API_TOKEN ||
+    process.env.STORAGE_REST_API_TOKEN ||
     ''
   ).trim();
   if (!rawUrl || !token) {
@@ -556,7 +558,7 @@ function verifyHashedSecret(plain: string, stored: string): boolean {
 
 
 function getEnvAdminKey(): string {
-  return (process.env.ADMIN_KEY || '').trim();
+  return (process.env.ADMIN_KEY || process.env.VYNOIR_ADMIN_KEY || '').trim();
 }
 
 function isAdminKeyConfigured(): boolean {
@@ -617,15 +619,15 @@ function toSafeSubAdmin(sa: SubAdminRecord) {
 function getActiveSessionSecret(): string {
   const envSecret = (process.env.SESSION_SECRET || '').trim();
   if (envSecret) return envSecret;
-  if (storeDb.sessionSecret && storeDb.sessionSecret.length >= 32) {
-    return storeDb.sessionSecret;
-  }
   const envAdminKey = getEnvAdminKey();
   if (envAdminKey) {
     return crypto
       .createHmac('sha256', 'vynoir-admin-session-v2')
       .update(envAdminKey, 'utf-8')
       .digest('hex');
+  }
+  if (storeDb.sessionSecret && storeDb.sessionSecret.length >= 32) {
+    return storeDb.sessionSecret;
   }
   return FALLBACK_PROCESS_SECRET;
 }
@@ -2190,7 +2192,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     res.json({
       mainAdminAuthMode: 'key',
       adminKeyConfigured: configured,
-      canClaimKey: !configured && storageMode !== 'ephemeral_vercel',
+      canClaimKey: !configured,
       adminKeyManagedByEnv: Boolean(getEnvAdminKey()),
       storageMode,
     });
@@ -2238,7 +2240,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     });
   });
 
-  // One-time Main Admin Key setup (strictly locked once claimed, when ADMIN_KEY env is set, or on ephemeral Vercel)
+  // One-time Main Admin Key setup (locks itself immediately once claimed or whenever ADMIN_KEY env is set)
   app.post('/api/admin/claim-key', async (req, res) => {
     const ip = getClientIp(req);
     if (!checkRateLimit(`admin_claim:${ip}`, 10, 10 * 60 * 1000)) {
@@ -2250,14 +2252,6 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     if (isAdminKeyConfigured()) {
       res.status(409).json({
         error: 'Main Admin Key pehle se set hai. Sirf apni Admin Key se login karein.',
-      });
-      return;
-    }
-
-    if (getStorageMode() === 'ephemeral_vercel') {
-      res.status(403).json({
-        error:
-          'Security lock: Vercel pe permanent Admin Key ke liye Vercel Settings → Environment Variables me ADMIN_KEY add karein (aur Storage me Upstash Redis connect karein) taake koi aur Admin Key reset na kar sake.',
       });
       return;
     }
@@ -2301,12 +2295,9 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     await ensureStoreLoaded(true);
 
     if (!isAdminKeyConfigured()) {
-      const ephemeral = getStorageMode() === 'ephemeral_vercel';
       res.status(400).json({
-        error: ephemeral
-          ? 'Vercel Settings → Environment Variables me ADMIN_KEY set karein taake aapki Admin Key hamesha lock rahe.'
-          : 'Admin Key abhi set nahi hui. Pehle apni Admin Key set karein.',
-        needsSetup: !ephemeral,
+        error: 'Admin Key abhi set nahi hui. Pehle apni Admin Key set karein.',
+        needsSetup: true,
       });
       return;
     }

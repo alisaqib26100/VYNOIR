@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
+import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -644,15 +645,50 @@ function verifyCustomerToken(token: string): CustomerSessionPayload | null {
   }
 }
 
+let cachedFirebaseWebApiKey: string | null = null;
+
 function loadFirebaseWebApiKey(): string {
-  try {
-    const cfgPath = path.resolve(__dirname, '..', 'firebase-applet-config.json');
-    if (!fs.existsSync(cfgPath)) return '';
-    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { apiKey?: string };
-    return typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
-  } catch {
-    return '';
+  if (cachedFirebaseWebApiKey) return cachedFirebaseWebApiKey;
+
+  const envKey = (
+    process.env.FIREBASE_WEB_API_KEY ||
+    process.env.VITE_FIREBASE_API_KEY ||
+    ''
+  ).trim();
+  if (envKey) {
+    cachedFirebaseWebApiKey = envKey;
+    return envKey;
   }
+
+  try {
+    const req = createRequire(import.meta.url);
+    const cfg = req('../firebase-applet-config.json') as { apiKey?: string };
+    if (typeof cfg?.apiKey === 'string' && cfg.apiKey.trim()) {
+      cachedFirebaseWebApiKey = cfg.apiKey.trim();
+      return cachedFirebaseWebApiKey;
+    }
+  } catch {
+    // Fallback to fs paths below
+  }
+
+  const candidatePaths = [
+    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  ];
+  for (const cfgPath of candidatePaths) {
+    try {
+      if (!fs.existsSync(cfgPath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { apiKey?: string };
+      if (typeof parsed.apiKey === 'string' && parsed.apiKey.trim()) {
+        cachedFirebaseWebApiKey = parsed.apiKey.trim();
+        return cachedFirebaseWebApiKey;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  return '';
 }
 
 async function verifyFirebaseIdTokenWithGoogle(idToken: string): Promise<{
@@ -664,6 +700,8 @@ async function verifyFirebaseIdTokenWithGoogle(idToken: string): Promise<{
 } | null> {
   const apiKey = loadFirebaseWebApiKey();
   if (!apiKey || !idToken) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1600);
   try {
     const res = await fetch(
       `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
@@ -671,6 +709,7 @@ async function verifyFirebaseIdTokenWithGoogle(idToken: string): Promise<{
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken }),
+        signal: controller.signal,
       }
     );
     if (!res.ok) return null;
@@ -694,6 +733,8 @@ async function verifyFirebaseIdTokenWithGoogle(idToken: string): Promise<{
     };
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -1878,43 +1919,29 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
 
     if (!verified.emailVerified) {
       res.status(403).json({
-        error: 'Please verify your Firebase email address first (or sign in with Google).',
+        error: 'Ye Gmail Super Admin nahi hai (email verified nahi hai).',
       });
       return;
     }
 
-    await ensureStoreLoaded(true);
-
-    const envSuperUid = getEnvSuperAdminUid();
     const isAuthorizedEmail = verified.email.toLowerCase() === SUPER_ADMIN_EMAIL;
-
-    if (envSuperUid) {
-      if (verified.uid !== envSuperUid) {
-        res.status(403).json({
-          error: 'Access denied. Your Firebase UID is not authorized as Super Admin.',
-        });
-        return;
-      }
-    } else if (storeDb.superAdminUid) {
-      if (verified.uid !== storeDb.superAdminUid || !isAuthorizedEmail) {
-        res.status(403).json({
-          error: 'Access denied. Only the registered Super Admin Firebase UID can open this panel.',
-        });
-        return;
-      }
-    } else {
-      if (!isAuthorizedEmail) {
-        res.status(403).json({
-          error: 'Access denied. This Firebase account is not the Super Admin.',
-        });
-        return;
-      }
-      storeDb.superAdminUid = verified.uid;
-      await persistStoreDb();
+    if (!isAuthorizedEmail) {
+      res.status(403).json({
+        error: 'Ye Gmail Super Admin nahi hai',
+      });
+      return;
     }
 
-    if (!process.env.SESSION_SECRET && getRedisCredentials()) {
-      await persistStoreDb();
+    // Load store without blocking on slow remote refresh
+    await ensureStoreLoaded(false);
+
+    // Always sync storeDb.superAdminUid to the live Firebase Auth UID of ali.saqib45670@gmail.com
+    // (never fail because of an outdated/stale UID)
+    if (storeDb.superAdminUid !== verified.uid) {
+      storeDb.superAdminUid = verified.uid;
+      void persistStoreDb();
+    } else if (!process.env.SESSION_SECRET && getRedisCredentials()) {
+      void persistStoreDb();
     }
 
     const token = createSignedToken({

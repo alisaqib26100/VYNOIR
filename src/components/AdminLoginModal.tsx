@@ -1,8 +1,10 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
+  User as FirebaseUser,
 } from 'firebase/auth';
 import {
   Eye,
@@ -16,16 +18,31 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { VYNOIR_LOGO_PATH } from '../data/defaults';
-import { auth, ensureSuperAdminUidBound, googleProvider } from '../firebase';
+import {
+  ADMIN_REDIRECT_PENDING_KEY,
+  auth,
+  ensureSuperAdminUidBound,
+  FIREBASE_AUTH_DOMAIN,
+  googleProvider,
+  isMainAdminEmail,
+  isMobileDevice,
+} from '../firebase';
 import { AdminSession } from '../types';
 
 interface AdminLoginModalProps {
   isOpen: boolean;
   initialMode?: 'main' | 'sub';
+  externalError?: string;
+  loggedInUid?: string | null;
+  lastAttemptedUid?: string | null;
+  isAutoVerifying?: boolean;
+  onClearExternalError?: () => void;
   onClose: () => void;
   onLoginSuccess: (token: string, session: AdminSession) => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
+
+const NOT_SUPER_ADMIN_MSG = 'UID Mismatch — Ye Gmail Super Admin nahi hai';
 
 function mapFirebaseAuthError(err: unknown): string {
   const code =
@@ -34,29 +51,34 @@ function mapFirebaseAuthError(err: unknown): string {
       : '';
   switch (code) {
     case 'auth/popup-closed-by-user':
-      return 'Google sign-in window was closed before finishing. Please try again.';
+      return 'Google login window band ho gayi. Dobara try karein.';
     case 'auth/popup-blocked':
-      return 'Browser blocked the sign-in popup. Please allow popups for this site and try again.';
+      return 'Browser ne popup block kar diya. Redirect login try kar rahe hain...';
     case 'auth/unauthorized-domain':
-      return 'This domain is not authorized in Firebase Auth yet. Add your live domain in Firebase Console → Authentication → Settings → Authorized domains.';
+      return 'Ye domain Firebase Console ke Authorized domains me add nahi hai.';
     case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is not enabled in Firebase Console yet. Use "Sign in with Google" above, or enable Email/Password under Firebase Console → Authentication → Sign-in method.';
+      return 'Email/Password sign-in Firebase Console me enable nahi hai. Upar "Sign in with Google" use karein.';
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
-      return 'Invalid Firebase email or password. Please check your credentials and try again.';
+      return 'Firebase email ya password ghalat hai. Dobara check karein.';
     case 'auth/too-many-requests':
-      return 'Too many failed attempts. Please wait a minute and try again.';
+      return 'Bohot zyada attempts ho gayin. 1 minute baad dobara try karein.';
     default:
       return err instanceof Error && err.message
         ? err.message
-        : 'Firebase authentication failed. Please try again.';
+        : 'Firebase login fail ho gaya. Dobara try karein.';
   }
 }
 
 export function AdminLoginModal({
   isOpen,
   initialMode = 'main',
+  externalError = '',
+  loggedInUid = null,
+  lastAttemptedUid = null,
+  isAutoVerifying = false,
+  onClearExternalError,
   onClose,
   onLoginSuccess,
   onNotify,
@@ -76,6 +98,92 @@ export function AdminLoginModal({
   const [loading, setLoading] = useState(false);
   const [loadingGoogle, setLoadingGoogle] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [localAttemptedUid, setLocalAttemptedUid] = useState<string | null>(null);
+  const verifyingInFlightRef = useRef(false);
+
+  const displayError = errorMessage || externalError;
+  const debugUid =
+    loggedInUid || auth.currentUser?.uid || localAttemptedUid || lastAttemptedUid || null;
+  const currentDomain =
+    typeof window !== 'undefined' ? window.location.hostname : 'unknown';
+
+  const completeFirebaseSuperAdminLogin = useCallback(
+    async (firebaseUser: FirebaseUser) => {
+      if (verifyingInFlightRef.current) return;
+      verifyingInFlightRef.current = true;
+      setLocalAttemptedUid(firebaseUser.uid);
+
+      // Instant client-side owner check — NEVER hang on "Verifying..." for a wrong Gmail
+      if (!isMainAdminEmail(firebaseUser.email)) {
+        await signOut(auth).catch(() => undefined);
+        setLoadingGoogle(false);
+        setLoading(false);
+        verifyingInFlightRef.current = false;
+        setErrorMessage(NOT_SUPER_ADMIN_MSG);
+        onNotify('error', 'UID Mismatch', NOT_SUPER_ADMIN_MSG);
+        return;
+      }
+
+      // Hard 2-second cap so user is NEVER stuck on "Verifying..."
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 1900);
+
+      try {
+        const idToken = await firebaseUser.getIdToken();
+        const response = await fetch('/api/admin/login/firebase', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+          signal: controller.signal,
+        });
+
+        const contentType = response.headers.get('content-type') || '';
+        const isJson = contentType.includes('application/json');
+        const payload = isJson
+          ? ((await response.json().catch(() => ({}))) as {
+              token?: string;
+              session?: AdminSession;
+              error?: string;
+            })
+          : {};
+
+        if (!response.ok || !payload.token || !payload.session) {
+          if (response.status === 403) {
+            await signOut(auth).catch(() => undefined);
+          }
+          const msg =
+            response.status === 403
+              ? NOT_SUPER_ADMIN_MSG
+              : payload.error || 'Verification fail ho gayi. Dobara try karein.';
+          setErrorMessage(msg);
+          onNotify('error', response.status === 403 ? 'UID Mismatch' : 'Login failed', msg);
+          return;
+        }
+
+        // Bind exact Firebase UID in Firestore asynchronously in background (NEVER block UI!)
+        void ensureSuperAdminUidBound(firebaseUser.uid, firebaseUser.email || '').catch(
+          () => undefined
+        );
+
+        onClearExternalError?.();
+        onLoginSuccess(payload.token, payload.session);
+        onNotify('success', 'Super Admin Verified', 'Admin Dashboard open ho gaya hai.');
+      } catch (err) {
+        const isTimeout = err instanceof DOMException && err.name === 'AbortError';
+        const msg = isTimeout
+          ? 'Verification timeout (2s). Connection check kar ke dobara click karein.'
+          : 'Server se connection nahi ho saka. Dobara try karein.';
+        setErrorMessage(msg);
+        onNotify('error', 'Verification failed', msg);
+      } finally {
+        window.clearTimeout(timeoutId);
+        verifyingInFlightRef.current = false;
+        setLoadingGoogle(false);
+        setLoading(false);
+      }
+    },
+    [onClearExternalError, onLoginSuccess, onNotify]
+  );
 
   useEffect(() => {
     if (!isOpen) {
@@ -88,10 +196,23 @@ export function AdminLoginModal({
       setErrorMessage('');
       setLoading(false);
       setLoadingGoogle(false);
+      verifyingInFlightRef.current = false;
       return;
     }
 
     setLoginMode(initialMode);
+
+    // If Super Admin is ALREADY signed into Firebase, auto-open dashboard immediately
+    // without asking to choose a Google account again!
+    if (
+      initialMode === 'main' &&
+      !isAutoVerifying &&
+      auth.currentUser &&
+      isMainAdminEmail(auth.currentUser.email)
+    ) {
+      setLoadingGoogle(true);
+      void completeFirebaseSuperAdminLogin(auth.currentUser);
+    }
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -100,77 +221,60 @@ export function AdminLoginModal({
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, initialMode, onClose]);
-
-  const completeFirebaseSuperAdminLogin = async () => {
-    const currentUser = auth.currentUser;
-    if (!currentUser) {
-      throw new Error('Firebase authentication did not return an active user.');
-    }
-
-    const idToken = await currentUser.getIdToken(true);
-    const response = await fetch('/api/admin/login/firebase', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idToken }),
-    });
-
-    const contentType = response.headers.get('content-type') || '';
-    const isJson = contentType.includes('application/json');
-    const payload = isJson
-      ? ((await response.json().catch(() => ({}))) as {
-          token?: string;
-          session?: AdminSession;
-          error?: string;
-        })
-      : {};
-
-    if (!response.ok || !payload.token || !payload.session) {
-      await signOut(auth).catch(() => undefined);
-      const msg =
-        payload.error ||
-        (!isJson || response.status === 404 || response.status === 405
-          ? `Admin API route unavailable (HTTP ${response.status}).`
-          : 'Access denied: Only the verified Super Admin Firebase UID can unlock this panel.');
-      setErrorMessage(msg);
-      onNotify('error', 'Super Admin access denied', msg);
-      return;
-    }
-
-    // Bind exact Firebase UID immutably in Firestore `/superAdmin/config`
-    try {
-      await ensureSuperAdminUidBound(currentUser.uid, currentUser.email || '');
-    } catch (firestoreErr) {
-      const text = firestoreErr instanceof Error ? firestoreErr.message : '';
-      if (text.includes('does not match')) {
-        await signOut(auth).catch(() => undefined);
-        const msg = 'Firebase UID mismatch with registered Super Admin. Access blocked.';
-        setErrorMessage(msg);
-        onNotify('error', 'Super Admin UID mismatch', msg);
-        return;
-      }
-      // Non-mismatch transient Firestore error does not invalidate verified backend session
-    }
-
-    onLoginSuccess(payload.token, payload.session);
-    onNotify(
-      'success',
-      'Super Admin Verified via Firebase',
-      `Authenticated UID: ${payload.session.firebaseUid?.slice(0, 10) || currentUser.uid.slice(0, 10)}…`
-    );
-  };
+  }, [isOpen, initialMode, isAutoVerifying, onClose, completeFirebaseSuperAdminLogin]);
 
   const handleGoogleSuperAdminLogin = async () => {
     setErrorMessage('');
+    onClearExternalError?.();
     setLoadingGoogle(true);
+
     try {
-      await signInWithPopup(auth, googleProvider);
-      await completeFirebaseSuperAdminLogin();
+      // Already logged in as Super Admin? Skip Google account picker completely!
+      if (auth.currentUser && isMainAdminEmail(auth.currentUser.email)) {
+        await completeFirebaseSuperAdminLogin(auth.currentUser);
+        return;
+      }
+
+      // If another non-admin Google account is currently cached in Firebase, clear it first
+      if (auth.currentUser && !isMainAdminEmail(auth.currentUser.email)) {
+        await signOut(auth).catch(() => undefined);
+      }
+
+      // On mobile devices, always use signInWithRedirect so mobile browsers never block popups
+      if (isMobileDevice()) {
+        try {
+          window.sessionStorage.setItem(ADMIN_REDIRECT_PENDING_KEY, '1');
+        } catch {
+          // Ignore storage restrictions
+        }
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
+
+      // On desktop, use signInWithPopup with automatic fallback to redirect if popup is blocked
+      try {
+        const result = await signInWithPopup(auth, googleProvider);
+        await completeFirebaseSuperAdminLogin(result.user);
+      } catch (popupErr) {
+        const code =
+          typeof popupErr === 'object' && popupErr !== null && 'code' in popupErr
+            ? String((popupErr as { code?: unknown }).code || '')
+            : '';
+        if (code === 'auth/popup-blocked') {
+          try {
+            window.sessionStorage.setItem(ADMIN_REDIRECT_PENDING_KEY, '1');
+          } catch {
+            // Ignore storage restrictions
+          }
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        }
+        throw popupErr;
+      }
     } catch (err) {
       const msg = mapFirebaseAuthError(err);
       setErrorMessage(msg);
       onNotify('error', 'Firebase Google login failed', msg);
-    } finally {
       setLoadingGoogle(false);
     }
   };
@@ -178,22 +282,29 @@ export function AdminLoginModal({
   const handleEmailSuperAdminSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
+    onClearExternalError?.();
 
     const cleanEmail = firebaseEmail.trim();
     if (!cleanEmail || !firebasePassword) {
-      setErrorMessage('Please enter your Firebase Admin Email and Password.');
+      setErrorMessage('Apna Firebase Admin Email aur Password darj karein.');
+      return;
+    }
+
+    // Instant owner check before wasting a round-trip
+    if (!isMainAdminEmail(cleanEmail)) {
+      setErrorMessage(NOT_SUPER_ADMIN_MSG);
+      onNotify('error', 'Access Denied', NOT_SUPER_ADMIN_MSG);
       return;
     }
 
     setLoading(true);
     try {
-      await signInWithEmailAndPassword(auth, cleanEmail, firebasePassword);
-      await completeFirebaseSuperAdminLogin();
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, firebasePassword);
+      await completeFirebaseSuperAdminLogin(cred.user);
     } catch (err) {
       const msg = mapFirebaseAuthError(err);
       setErrorMessage(msg);
       onNotify('error', 'Firebase login failed', msg);
-    } finally {
       setLoading(false);
     }
   };
@@ -201,6 +312,7 @@ export function AdminLoginModal({
   const handleSubAdminSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
+    onClearExternalError?.();
 
     const cleanUsername = subUsername.trim();
     if (!cleanUsername || !subPassword) {
@@ -252,6 +364,8 @@ export function AdminLoginModal({
       setLoading(false);
     }
   };
+
+  const busyGoogle = loadingGoogle || isAutoVerifying;
 
   return (
     <AnimatePresence>
@@ -316,6 +430,7 @@ export function AdminLoginModal({
                 onClick={() => {
                   setLoginMode('main');
                   setErrorMessage('');
+                  onClearExternalError?.();
                 }}
                 className={`inline-flex min-h-[38px] items-center justify-center gap-2 text-xs font-medium transition-colors cursor-pointer ${
                   loginMode === 'main'
@@ -331,6 +446,7 @@ export function AdminLoginModal({
                 onClick={() => {
                   setLoginMode('sub');
                   setErrorMessage('');
+                  onClearExternalError?.();
                 }}
                 className={`inline-flex min-h-[38px] items-center justify-center gap-2 text-xs font-medium transition-colors cursor-pointer ${
                   loginMode === 'sub'
@@ -348,23 +464,33 @@ export function AdminLoginModal({
                 <div className="flex items-start gap-3 border border-[#1E1C17] bg-[#101014] p-3.5 text-xs leading-relaxed text-[#CFC8BC]">
                   <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#C9A45C]" />
                   <p>
-                    Main Admin access is strictly locked to the owner&apos;s{' '}
-                    <strong className="text-[#F5F1E8]">Firebase UID</strong>. Sign in with your
-                    verified Google or Firebase Email account to unlock the dashboard.
+                    Main Admin access sirf owner ke{' '}
+                    <strong className="text-[#F5F1E8]">Firebase UID</strong> ke liye locked hai.
+                    Google ya Firebase Email se sign in karein.
                   </p>
                 </div>
+
+                {/* Primary Error Box Right Under Info so User Sees It Instantly */}
+                {displayError && (
+                  <div
+                    role="alert"
+                    className="border border-rose-500/50 bg-rose-500/12 px-3.5 py-3 text-xs font-medium leading-relaxed text-rose-200"
+                  >
+                    {displayError}
+                  </div>
+                )}
 
                 {/* Primary: Google Firebase Sign-In */}
                 <button
                   type="button"
-                  disabled={loadingGoogle || loading}
+                  disabled={busyGoogle || loading}
                   onClick={() => void handleGoogleSuperAdminLogin()}
                   className="inline-flex min-h-[48px] w-full items-center justify-center gap-3 bg-[#C9A45C] px-5 py-3 text-sm font-semibold tracking-wide text-[#060607] transition-colors hover:bg-[#E2C587] disabled:opacity-60 cursor-pointer"
                 >
-                  {loadingGoogle ? (
+                  {busyGoogle ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>Verifying Firebase UID...</span>
+                      <span>Opening Super Admin...</span>
                     </>
                   ) : (
                     <>
@@ -445,24 +571,15 @@ export function AdminLoginModal({
                     </div>
                   </div>
 
-                  {errorMessage && (
-                    <div
-                      role="alert"
-                      className="border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-rose-300"
-                    >
-                      {errorMessage}
-                    </div>
-                  )}
-
                   <button
                     type="submit"
-                    disabled={loading || loadingGoogle}
+                    disabled={loading || busyGoogle}
                     className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 border border-[#C9A45C]/65 bg-[#C9A45C]/12 px-5 py-2.5 text-xs font-semibold tracking-wider text-[#E2C587] transition-colors hover:bg-[#C9A45C] hover:text-[#060607] disabled:opacity-60 cursor-pointer"
                   >
                     {loading ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        <span>Verifying Firebase Account...</span>
+                        <span>Signing in...</span>
                       </>
                     ) : (
                       <>
@@ -478,7 +595,9 @@ export function AdminLoginModal({
                 <div className="flex items-start gap-3 border border-[#1E1C17] bg-[#101014] p-3.5 text-xs leading-relaxed text-[#CFC8BC]">
                   <User className="mt-0.5 h-4 w-4 shrink-0 text-[#C9A45C]" />
                   <p>
-                    <strong className="text-[#F5F1E8]">No Firebase or Google account required.</strong>{' '}
+                    <strong className="text-[#F5F1E8]">
+                      No Firebase or Google account required.
+                    </strong>{' '}
                     Sign in from any device with the Username &amp; Password created by Super Admin.
                     Passwords are verified securely via salted cryptographic hashes.
                   </p>
@@ -537,12 +656,12 @@ export function AdminLoginModal({
                   </div>
                 </div>
 
-                {errorMessage && (
+                {displayError && (
                   <div
                     role="alert"
                     className="border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-rose-300"
                   >
-                    {errorMessage}
+                    {displayError}
                   </div>
                 )}
 
@@ -565,6 +684,35 @@ export function AdminLoginModal({
                 </button>
               </form>
             )}
+
+            {/* Compact Auth Debug Box */}
+            <div className="mt-5 border border-[#24211B] bg-[#070709] p-3 font-mono text-[11px] leading-relaxed text-[#9D968B]">
+              <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-widest text-[#C9A45C]">
+                Auth Debug Info
+              </p>
+              <div className="space-y-1 break-all">
+                <p>
+                  <span className="text-[#7D776D]">Current Domain:</span>{' '}
+                  <span className="text-[#F5F1E8]">{currentDomain}</span>
+                </p>
+                <p>
+                  <span className="text-[#7D776D]">Firebase AuthDomain:</span>{' '}
+                  <span className="text-[#F5F1E8]">{FIREBASE_AUTH_DOMAIN}</span>
+                </p>
+                <p>
+                  <span className="text-[#7D776D]">Logged in UID:</span>{' '}
+                  <span className={debugUid ? 'text-[#E2C587]' : 'text-[#9D968B]'}>
+                    {debugUid || 'No User'}
+                  </span>
+                </p>
+                <p>
+                  <span className="text-[#7D776D]">Login Error:</span>{' '}
+                  <span className={displayError ? 'text-rose-300' : 'text-emerald-400'}>
+                    {displayError || 'None'}
+                  </span>
+                </p>
+              </div>
+            </div>
           </motion.div>
         </div>
       )}

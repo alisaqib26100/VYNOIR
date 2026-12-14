@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Check,
+  CheckCircle2,
   Copy,
   Landmark,
   Minus,
@@ -11,7 +12,8 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { formatPakistanPhone, formatPKR, toWhatsAppDigits } from '../data/defaults';
-import { CartItem, StoreSettings } from '../types';
+import { CartItem, CustomerOrderRecord, CustomerProfile, StoreSettings } from '../types';
+import { recordCustomerOrder, trackAnalyticsEvent } from '../utils/analytics';
 import { ProductImage } from './ProductImage';
 import { WhatsAppIcon } from './WhatsAppIcon';
 
@@ -19,11 +21,23 @@ interface CartDrawerProps {
   isOpen: boolean;
   items: CartItem[];
   settings: StoreSettings;
+  customerProfile?: CustomerProfile | null;
+  customerToken?: string | null;
+  onOrderConfirmed?: (order: CustomerOrderRecord) => void;
   onClose: () => void;
-  onUpdateQuantity: (productId: string, delta: number) => void;
+  onUpdateQuantity: (productId: string, nextQty: number) => void;
   onRemoveItem: (productId: string) => void;
   onClearCart: () => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
+}
+
+interface ConfirmedReceipt {
+  orderRef: string;
+  totalPKR: number;
+  paymentMethod: 'cod' | 'bank';
+  itemsSummary: string;
+  customerName: string;
+  whatsappUrl: string;
 }
 
 const FREE_SHIPPING_THRESHOLD = 10000;
@@ -33,6 +47,9 @@ export function CartDrawer({
   isOpen,
   items,
   settings,
+  customerProfile,
+  customerToken,
+  onOrderConfirmed,
   onClose,
   onUpdateQuantity,
   onRemoveItem,
@@ -45,11 +62,21 @@ export function CartDrawer({
   const [paymentMethod, setPaymentMethod] = useState<'cod' | 'bank'>('cod');
   const [copied, setCopied] = useState(false);
   const [copiedAccount, setCopiedAccount] = useState(false);
-  const [placedOrderRef, setPlacedOrderRef] = useState<string | null>(null);
+  const [confirmingOrder, setConfirmingOrder] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [confirmedReceipt, setConfirmedReceipt] = useState<ConfirmedReceipt | null>(null);
+
+  // Auto-fill from signed-in customer profile when fields are empty
+  useEffect(() => {
+    if (!customerProfile) return;
+    setCustomerName((prev) => prev || customerProfile.name || '');
+    setCustomerPhone((prev) => prev || customerProfile.phone || '');
+    setCustomerAddress((prev) => prev || customerProfile.address || '');
+  }, [customerProfile]);
 
   useEffect(() => {
     if (!isOpen) {
-      setPlacedOrderRef(null);
+      setFormError(null);
       return;
     }
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -70,7 +97,7 @@ export function CartDrawer({
       `Assalam-o-Alaikum VYNOIR Perfume!`,
       orderRef ? `Order Ref: ${orderRef}` : '',
       ``,
-      `*New Perfume Order:*`,
+      `*Confirmed Perfume Order:*`,
       ...items.map(
         (item, index) =>
           `${index + 1}. ${item.product.name} (${item.product.size}) × ${
@@ -127,13 +154,103 @@ export function CartDrawer({
       onNotify('success', 'Order summary copied', 'Paste it directly into WhatsApp if needed.');
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      onNotify('error', 'Clipboard unavailable', 'Please use the WhatsApp Order button directly.');
+      onNotify('error', 'Clipboard unavailable', 'Please use the Confirm Order button directly.');
+    }
+  };
+
+  const handleConfirmDirectOrder = async () => {
+    setFormError(null);
+    if (items.length === 0) return;
+
+    if (customerName.trim().length < 2) {
+      setFormError('Please enter your Full Name to confirm your order.');
+      return;
+    }
+    if (customerPhone.trim().length < 7) {
+      setFormError('Please enter your Mobile / WhatsApp Number so our team can confirm delivery.');
+      return;
+    }
+    if (customerAddress.trim().length < 5) {
+      setFormError('Please enter your City & Delivery Address.');
+      return;
+    }
+
+    const ref = `VYN-${Math.floor(1000 + Math.random() * 9000)}`;
+    const itemsSummary = items
+      .map((item) => `${item.product.name} (${item.product.size}) × ${item.quantity}`)
+      .join(', ');
+    const orderWhatsAppUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(
+      buildOrderMessage(ref)
+    )}`;
+
+    setConfirmingOrder(true);
+    try {
+      const result = await recordCustomerOrder(
+        {
+          orderRef: ref,
+          customerName: customerName.trim(),
+          customerPhone: customerPhone.trim(),
+          customerAddress: customerAddress.trim(),
+          paymentMethod,
+          itemsSummary,
+          itemCount: totalCount,
+          totalPKR: grandTotal,
+        },
+        customerToken
+      );
+
+      if (!result.ok) {
+        setFormError(result.error || 'Could not confirm order. Please try again.');
+        onNotify('error', 'Order failed', result.error || 'Please try again.');
+        return;
+      }
+
+      if (result.order && onOrderConfirmed) {
+        onOrderConfirmed(result.order);
+      }
+
+      setConfirmedReceipt({
+        orderRef: ref,
+        totalPKR: grandTotal,
+        paymentMethod,
+        itemsSummary,
+        customerName: customerName.trim(),
+        whatsappUrl: orderWhatsAppUrl,
+      });
+      onClearCart();
+      onNotify(
+        'success',
+        `Order ${ref} Confirmed!`,
+        'Your order has been received by VYNOIR Perfume.'
+      );
+    } finally {
+      setConfirmingOrder(false);
     }
   };
 
   const handleWhatsAppOrderClick = () => {
     const ref = `VYN-${Math.floor(1000 + Math.random() * 9000)}`;
-    setPlacedOrderRef(ref);
+    const itemsSummary = items
+      .map((item) => `${item.product.name} (${item.product.size}) × ${item.quantity}`)
+      .join(', ');
+    void recordCustomerOrder(
+      {
+        orderRef: ref,
+        customerName: customerName.trim(),
+        customerPhone: customerPhone.trim(),
+        customerAddress: customerAddress.trim(),
+        paymentMethod,
+        itemsSummary,
+        itemCount: totalCount,
+        totalPKR: grandTotal,
+      },
+      customerToken
+    ).then((res) => {
+      if (res.ok && res.order && onOrderConfirmed) {
+        onOrderConfirmed(res.order);
+      }
+    });
+    trackAnalyticsEvent('whatsapp_click', { label: `Bag Checkout (${ref})` });
     onNotify(
       'success',
       `WhatsApp checkout opened (${ref})`,
@@ -189,23 +306,83 @@ export function CartDrawer({
             {/* Body */}
             <div className="flex-1 overflow-y-auto px-6 py-5">
               {items.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center py-16 text-center">
-                  <div className="flex h-14 w-14 items-center justify-center border border-[#24211B] bg-[#111115] text-[#C9A45C]">
-                    <ShoppingBag className="h-6 w-6" />
+                confirmedReceipt ? (
+                  <div className="flex h-full flex-col items-center justify-center py-8 text-center">
+                    <div className="flex h-14 w-14 items-center justify-center border border-[#C9A45C]/50 bg-[#15120C] text-[#C9A45C]">
+                      <CheckCircle2 className="h-7 w-7" />
+                    </div>
+                    <p className="mt-5 text-[10px] font-semibold uppercase tracking-[0.22em] text-[#C9A45C]">
+                      Order Confirmed
+                    </p>
+                    <h3 className="mt-1.5 font-serif text-2xl font-medium text-[#F5F1E8]">
+                      Thank You, {confirmedReceipt.customerName}
+                    </h3>
+                    <p className="mt-2 font-mono text-sm font-semibold text-[#E2C587] tabular-nums">
+                      Reference: {confirmedReceipt.orderRef}
+                    </p>
+
+                    <div className="mt-5 w-full border border-[#24211B] bg-[#0F0F13] p-4 text-left text-xs space-y-2">
+                      <p className="text-[#CFC8BC] leading-relaxed">
+                        {confirmedReceipt.itemsSummary}
+                      </p>
+                      <div className="flex items-center justify-between border-t border-[#1D1B17] pt-2.5">
+                        <span className="text-[#9D968B]">
+                          {confirmedReceipt.paymentMethod === 'bank'
+                            ? 'Bank Transfer'
+                            : 'Cash on Delivery'}
+                        </span>
+                        <span className="font-semibold text-[#E2C587] tabular-nums">
+                          {formatPKR(confirmedReceipt.totalPKR)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <p className="mt-4 text-xs leading-relaxed text-[#9D968B]">
+                      Your order is saved with VYNOIR Perfume. Our concierge will call or WhatsApp
+                      you shortly to confirm dispatch.
+                    </p>
+
+                    <div className="mt-6 flex w-full flex-col gap-2.5">
+                      <a
+                        href={confirmedReceipt.whatsappUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 border border-[#25D366]/60 bg-[#128C43]/15 px-5 py-2.5 text-xs font-semibold tracking-wider text-[#F5F1E8] transition-colors hover:bg-[#128C43]/30"
+                      >
+                        <WhatsAppIcon className="h-4 w-4 text-[#25D366]" />
+                        <span>Share Receipt on WhatsApp</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmedReceipt(null);
+                          onClose();
+                        }}
+                        className="min-h-[44px] w-full bg-[#C9A45C] px-6 py-2.5 text-xs font-semibold uppercase tracking-[0.14em] text-[#060607] transition-colors hover:bg-[#E2C587] cursor-pointer"
+                      >
+                        Continue Shopping
+                      </button>
+                    </div>
                   </div>
-                  <h3 className="mt-5 font-serif text-2xl text-[#F5F1E8]">Your bag is empty</h3>
-                  <p className="mt-2 max-w-xs text-sm text-[#9D968B]">
-                    Explore our signature long-lasting Eau de Parfum fragrances and add your
-                    favorites to order via WhatsApp.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="mt-6 bg-[#C9A45C] px-6 py-2.5 text-xs font-semibold tracking-wider text-[#060607] transition-colors hover:bg-[#E2C587] cursor-pointer"
-                  >
-                    Browse Collection
-                  </button>
-                </div>
+                ) : (
+                  <div className="flex h-full flex-col items-center justify-center py-16 text-center">
+                    <div className="flex h-14 w-14 items-center justify-center border border-[#24211B] bg-[#111115] text-[#C9A45C]">
+                      <ShoppingBag className="h-6 w-6" />
+                    </div>
+                    <h3 className="mt-5 font-serif text-2xl text-[#F5F1E8]">Your bag is empty</h3>
+                    <p className="mt-2 max-w-xs text-sm text-[#9D968B]">
+                      Explore our signature long-lasting Eau de Parfum fragrances and add your
+                      favorites to confirm your order.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="mt-6 bg-[#C9A45C] px-6 py-2.5 text-xs font-semibold tracking-wider text-[#060607] transition-colors hover:bg-[#E2C587] cursor-pointer"
+                    >
+                      Browse Collection
+                    </button>
+                  </div>
+                )
               ) : (
                 <div className="space-y-6">
                   {/* Free Shipping Progress Note */}
@@ -258,7 +435,7 @@ export function CartDrawer({
                             <div className="inline-flex items-center border border-[#26231D] bg-[#101014]">
                               <button
                                 type="button"
-                                onClick={() => onUpdateQuantity(product.id, -1)}
+                                onClick={() => onUpdateQuantity(product.id, quantity - 1)}
                                 aria-label={`Decrease quantity of ${product.name}`}
                                 className="flex h-8 w-8 items-center justify-center text-[#CFC8BC] transition-colors hover:text-[#C9A45C] cursor-pointer"
                               >
@@ -269,7 +446,7 @@ export function CartDrawer({
                               </span>
                               <button
                                 type="button"
-                                onClick={() => onUpdateQuantity(product.id, 1)}
+                                onClick={() => onUpdateQuantity(product.id, quantity + 1)}
                                 aria-label={`Increase quantity of ${product.name}`}
                                 className="flex h-8 w-8 items-center justify-center text-[#CFC8BC] transition-colors hover:text-[#C9A45C] cursor-pointer"
                               >
@@ -371,56 +548,58 @@ export function CartDrawer({
                     )}
                   </div>
 
-                  {/* Delivery Details Form (Optional, enriches WhatsApp order) */}
+                  {/* Delivery Details Form */}
                   <div className="border-t border-[#1D1B17] pt-5">
                     <h3 className="font-serif text-lg font-medium text-[#F5F1E8]">
-                      Delivery Details (Optional)
+                      Delivery Details
                     </h3>
                     <p className="mt-1 text-xs text-[#9D968B]">
-                      Pre-fills your delivery info in the WhatsApp order message.
+                      Required to confirm your order directly in your bag.
                     </p>
                     <div className="mt-3.5 space-y-3">
                       <input
                         type="text"
                         value={customerName}
-                        onChange={(e) => setCustomerName(e.target.value)}
-                        placeholder="Full Name"
+                        onChange={(e) => {
+                          setCustomerName(e.target.value);
+                          setFormError(null);
+                        }}
+                        placeholder="Full Name *"
                         className="w-full border border-[#24211B] bg-[#101014] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
                       />
                       <input
                         type="tel"
                         value={customerPhone}
-                        onChange={(e) => setCustomerPhone(e.target.value)}
-                        placeholder="Mobile / WhatsApp Number (e.g. 0302-7274010)"
+                        onChange={(e) => {
+                          setCustomerPhone(e.target.value);
+                          setFormError(null);
+                        }}
+                        placeholder="Mobile / WhatsApp Number (e.g. 0302-7274010) *"
                         className="w-full border border-[#24211B] bg-[#101014] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
                       />
                       <input
                         type="text"
                         value={customerAddress}
-                        onChange={(e) => setCustomerAddress(e.target.value)}
-                        placeholder="City & Delivery Address"
+                        onChange={(e) => {
+                          setCustomerAddress(e.target.value);
+                          setFormError(null);
+                        }}
+                        placeholder="City & Delivery Address *"
                         className="w-full border border-[#24211B] bg-[#101014] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
                       />
                     </div>
-                  </div>
 
-                  {/* Inline Order Confirmation Banner after clicking WhatsApp */}
-                  {placedOrderRef && (
-                    <div className="border border-[#C9A45C]/40 bg-[#C9A45C]/10 p-4 text-xs leading-relaxed text-[#E2C587]">
-                      <p className="font-semibold text-[#F5F1E8]">
-                        Order {placedOrderRef} Ready for WhatsApp Confirmation
-                      </p>
-                      <p className="mt-1 text-[#CFC8BC]">
-                        Send the pre-filled WhatsApp message to finalize your Cash on Delivery
-                        dispatch.
-                      </p>
-                    </div>
-                  )}
+                    {formError && (
+                      <div className="mt-3 border border-rose-500/40 bg-rose-950/35 px-3.5 py-2.5 text-xs text-rose-200">
+                        {formError}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
 
-            {/* Footer Totals & WhatsApp Checkout CTA */}
+            {/* Footer Totals & Order Confirmation CTAs */}
             {items.length > 0 && (
               <div className="border-t border-[#1D1B17] bg-[#0B0B0E] px-6 py-5">
                 <div className="space-y-2 text-sm">
@@ -443,15 +622,25 @@ export function CartDrawer({
                 </div>
 
                 <div className="mt-5 space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmDirectOrder()}
+                    disabled={confirmingOrder}
+                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-2.5 bg-[#C9A45C] px-5 py-3 text-sm font-semibold tracking-wide text-[#060607] transition-colors hover:bg-[#E2C587] disabled:opacity-60 cursor-pointer"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>{confirmingOrder ? 'Confirming Order...' : 'Confirm Order Now'}</span>
+                  </button>
+
                   <a
                     href={whatsappUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={handleWhatsAppOrderClick}
-                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-2.5 bg-[#C9A45C] px-5 py-3 text-sm font-semibold tracking-wide text-[#060607] transition-colors hover:bg-[#E2C587]"
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2.5 border border-[#25D366]/45 bg-[#128C43]/15 px-5 py-2.5 text-xs font-semibold tracking-wide text-[#F5F1E8] transition-colors hover:border-[#25D366] hover:bg-[#128C43]/25"
                   >
-                    <WhatsAppIcon className="h-4 w-4" />
-                    <span>Order on WhatsApp</span>
+                    <WhatsAppIcon className="h-4 w-4 text-[#25D366]" />
+                    <span>Or Order via WhatsApp</span>
                   </a>
 
                   <div className="flex items-center justify-between gap-2">

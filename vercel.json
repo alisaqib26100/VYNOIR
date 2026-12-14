@@ -2,6 +2,9 @@
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api" },
     { "source": "/ads.txt", "destination": "/api" },
-    { "source": "/((?!api/|assets/|ads\\.txt).*)", "destination": "/index.html" }
+    {
+      "source": "/((?!api/|assets/|ads\\.txt|favicon\\.ico|favicon-.*\\.png|apple-touch-icon\\.png).*)",
+      "destination": "/index.html"
+    }
   ]
 }

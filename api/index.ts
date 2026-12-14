@@ -12,6 +12,7 @@ const __dirname = path.dirname(__filename);
 
 export type AdNetwork = 'adsense' | 'adsterra' | 'custom';
 export type AdSlotId = 'topBanner' | 'midCatalog' | 'beforeFooter' | 'stickyBottom';
+export type StorageMode = 'redis' | 'file' | 'ephemeral_vercel';
 
 export interface ProductRecord {
   id: string;
@@ -79,16 +80,126 @@ export interface SubAdminRecord {
   createdAt: string;
 }
 
+export interface DailyAnalyticsStat {
+  date: string;
+  visits: number;
+  pageViews: number;
+  clicks: number;
+  whatsapp: number;
+  orders: number;
+}
+
+export interface ProductClickStat {
+  productId: string;
+  productName: string;
+  clicks: number;
+  addToCart: number;
+}
+
+export type AnalyticsEventType =
+  | 'visit'
+  | 'page_view'
+  | 'product_click'
+  | 'add_to_cart'
+  | 'whatsapp_click'
+  | 'checkout_click'
+  | 'category_click';
+
+export interface RecentAnalyticsEvent {
+  id: string;
+  type: AnalyticsEventType;
+  label: string;
+  device: 'mobile' | 'desktop' | 'tablet';
+  source: string;
+  timestamp: string;
+}
+
+export interface AnalyticsSummary {
+  totalVisits: number;
+  totalPageViews: number;
+  totalClicks: number;
+  productClicks: number;
+  addToCartClicks: number;
+  whatsappClicks: number;
+  checkoutClicks: number;
+  deviceCounts: {
+    mobile: number;
+    desktop: number;
+    tablet: number;
+  };
+  sourceCounts: Record<string, number>;
+  topProducts: Record<string, ProductClickStat>;
+  dailyStats: Record<string, DailyAnalyticsStat>;
+  recentEvents: RecentAnalyticsEvent[];
+  lastUpdatedAt: string | null;
+}
+
+export interface CustomerOrderRecord {
+  id: string;
+  orderRef: string;
+  customerId?: string;
+  customerEmail?: string;
+  customerName: string;
+  customerPhone: string;
+  customerAddress: string;
+  paymentMethod: 'cod' | 'bank';
+  itemsSummary: string;
+  itemCount: number;
+  totalPKR: number;
+  createdAt: string;
+}
+
+export interface CustomerRecord {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  address: string;
+  photoUrl?: string;
+  provider: 'email' | 'google';
+  passwordHash?: string;
+  googleUid?: string;
+  createdAt: string;
+  lastLoginAt?: string;
+  loginCount?: number;
+  lastDevice?: 'mobile' | 'desktop' | 'tablet';
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  sender: 'customer' | 'admin';
+  senderName: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface ChatThreadRecord {
+  customerId: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhotoUrl?: string;
+  messages: ChatMessageRecord[];
+  unreadByAdmin: number;
+  unreadByCustomer: number;
+  updatedAt: string;
+}
+
 interface StoreDatabase {
   adminKeyHash: string | null;
+  sessionSecret: string | null;
   products: ProductRecord[];
   settings: StoreSettingsRecord;
   adConfig: AdConfigRecord;
   reviews: ReviewRecord[];
   subAdmins: SubAdminRecord[];
+  analytics: AnalyticsSummary;
+  customerOrders: CustomerOrderRecord[];
+  customers: CustomerRecord[];
+  chatThreads: Record<string, ChatThreadRecord>;
 }
 
 interface SessionPayload {
+  scope: 'admin';
   jti: string;
   role: 'main' | 'sub';
   username: string;
@@ -98,8 +209,22 @@ interface SessionPayload {
   exp: number;
 }
 
+interface CustomerSessionPayload {
+  scope: 'customer';
+  jti: string;
+  customerId: string;
+  email: string;
+  name: string;
+  iat: number;
+  exp: number;
+}
+
 interface AuthenticatedRequest extends Request {
   adminSession?: SessionPayload;
+}
+
+interface CustomerAuthenticatedRequest extends Request {
+  customerSession?: CustomerSessionPayload;
 }
 
 const VYNOIR_BOTTLE_PATH = '/assets/aistudio/IMG-20261107-WA0001_dadc5239.jpg';
@@ -222,16 +347,73 @@ const DEFAULT_AD_CONFIG: AdConfigRecord = {
   },
 };
 
+function createEmptyAnalytics(): AnalyticsSummary {
+  return {
+    totalVisits: 0,
+    totalPageViews: 0,
+    totalClicks: 0,
+    productClicks: 0,
+    addToCartClicks: 0,
+    whatsappClicks: 0,
+    checkoutClicks: 0,
+    deviceCounts: {
+      mobile: 0,
+      desktop: 0,
+      tablet: 0,
+    },
+    sourceCounts: {},
+    topProducts: {},
+    dailyStats: {},
+    recentEvents: [],
+    lastUpdatedAt: null,
+  };
+}
+
+function getRedisCredentials(): { url: string; token: string } | null {
+  const rawUrl = (
+    process.env.UPSTASH_REDIS_REST_URL ||
+    process.env.KV_REST_API_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const token = (
+    process.env.UPSTASH_REDIS_REST_TOKEN ||
+    process.env.KV_REST_API_TOKEN ||
+    ''
+  ).trim();
+  if (!rawUrl || !token) {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !parsed.hostname) {
+      return null;
+    }
+    return { url: rawUrl, token };
+  } catch {
+    return null;
+  }
+}
+
+export function getStorageMode(): StorageMode {
+  if (getRedisCredentials()) return 'redis';
+  if (process.env.VERCEL) return 'ephemeral_vercel';
+  return 'file';
+}
+
+const REDIS_STORE_KEY = 'vynoir:store:v1';
+
 // Use /tmp on serverless read-only platforms (Vercel) and ./data on standard Node servers
 const DATA_DIR = process.env.VERCEL
   ? path.join(os.tmpdir(), 'vynoir-data')
   : path.resolve(__dirname, '..', 'data');
 const STORE_FILE = path.resolve(DATA_DIR, 'vynoir-store.json');
 
-// Session signing key: read from env or generate a strong per-process 256-bit secret in memory
-const SESSION_SECRET =
-  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+// 7-day session TTL; signing key is read from env, or persisted in shared DB so multi-instance
+// serverless deployments (Vercel) validate tokens seamlessly across cold starts.
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const FALLBACK_PROCESS_SECRET = crypto.randomBytes(32).toString('hex');
 const revokedTokens = new Map<string, number>();
 
 // Simple per-IP rate limiting for auth & public mutation endpoints
@@ -257,6 +439,13 @@ function getClientIp(req: Request): string {
     return forwarded.split(',')[0].trim();
   }
   return req.ip || req.socket.remoteAddress || 'unknown';
+}
+
+function detectRequestDevice(req: Request): 'mobile' | 'desktop' | 'tablet' {
+  const ua = String(req.headers['user-agent'] || '').toLowerCase();
+  if (/ipad|tablet|playbook|silk/.test(ua)) return 'tablet';
+  if (/mobile|iphone|ipod|android|blackberry|iemobile|opera mini/.test(ua)) return 'mobile';
+  return 'desktop';
 }
 
 // Cryptographic password & admin key helpers (scrypt + constant-time comparison)
@@ -291,17 +480,29 @@ function getEnvAdminKey(): string {
   return (process.env.ADMIN_KEY || '').trim();
 }
 
-function createSignedToken(payload: Omit<SessionPayload, 'jti' | 'iat' | 'exp'>): string {
+function getActiveSessionSecret(): string {
+  const envSecret = (process.env.SESSION_SECRET || '').trim();
+  if (envSecret) return envSecret;
+  if (storeDb.sessionSecret && storeDb.sessionSecret.length >= 32) {
+    return storeDb.sessionSecret;
+  }
+  return FALLBACK_PROCESS_SECRET;
+}
+
+function createSignedToken(
+  payload: Omit<SessionPayload, 'scope' | 'jti' | 'iat' | 'exp'>
+): string {
   const now = Date.now();
   const fullPayload: SessionPayload = {
     ...payload,
+    scope: 'admin',
     jti: crypto.randomUUID(),
     iat: now,
     exp: now + SESSION_TTL_MS,
   };
   const encoded = Buffer.from(JSON.stringify(fullPayload), 'utf-8').toString('base64url');
   const signature = crypto
-    .createHmac('sha256', SESSION_SECRET)
+    .createHmac('sha256', getActiveSessionSecret())
     .update(encoded)
     .digest('base64url');
   return `${encoded}.${signature}`;
@@ -314,7 +515,7 @@ function verifySignedToken(token: string): SessionPayload | null {
   if (!encoded || !providedSig) return null;
 
   const expectedSig = crypto
-    .createHmac('sha256', SESSION_SECRET)
+    .createHmac('sha256', getActiveSessionSecret())
     .update(encoded)
     .digest('base64url');
 
@@ -325,22 +526,185 @@ function verifySignedToken(token: string): SessionPayload | null {
   }
 
   try {
-    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8')) as SessionPayload;
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8')) as Partial<SessionPayload>;
     if (!parsed || typeof parsed.exp !== 'number' || Date.now() > parsed.exp) {
       return null;
     }
-    if (revokedTokens.has(parsed.jti)) {
+    if (parsed.scope !== 'admin' && (parsed.role !== 'main' && parsed.role !== 'sub')) {
       return null;
     }
-    return parsed;
+    if ((parsed as { scope?: string }).scope === 'customer') {
+      return null;
+    }
+    if (!parsed.jti || revokedTokens.has(parsed.jti)) {
+      return null;
+    }
+    return parsed as SessionPayload;
   } catch {
     return null;
   }
 }
 
+function createCustomerToken(
+  payload: Omit<CustomerSessionPayload, 'scope' | 'jti' | 'iat' | 'exp'>
+): string {
+  const now = Date.now();
+  const fullPayload: CustomerSessionPayload = {
+    ...payload,
+    scope: 'customer',
+    jti: crypto.randomUUID(),
+    iat: now,
+    exp: now + SESSION_TTL_MS,
+  };
+  const encoded = Buffer.from(JSON.stringify(fullPayload), 'utf-8').toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', getActiveSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${signature}`;
+}
+
+function verifyCustomerToken(token: string): CustomerSessionPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, providedSig] = parts;
+  if (!encoded || !providedSig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getActiveSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+
+  const sigBufA = Buffer.from(providedSig, 'utf-8');
+  const sigBufB = Buffer.from(expectedSig, 'utf-8');
+  if (sigBufA.length !== sigBufB.length || !crypto.timingSafeEqual(sigBufA, sigBufB)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf-8')
+    ) as Partial<CustomerSessionPayload>;
+    if (!parsed || parsed.scope !== 'customer' || typeof parsed.exp !== 'number') {
+      return null;
+    }
+    if (Date.now() > parsed.exp || !parsed.jti || revokedTokens.has(parsed.jti)) {
+      return null;
+    }
+    if (!parsed.customerId || !parsed.email) {
+      return null;
+    }
+    return parsed as CustomerSessionPayload;
+  } catch {
+    return null;
+  }
+}
+
+function loadFirebaseWebApiKey(): string {
+  try {
+    const cfgPath = path.resolve(__dirname, '..', 'firebase-applet-config.json');
+    if (!fs.existsSync(cfgPath)) return '';
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { apiKey?: string };
+    return typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+async function verifyFirebaseIdTokenWithGoogle(idToken: string): Promise<{
+  uid: string;
+  email: string;
+  name: string;
+  photoUrl?: string;
+} | null> {
+  const apiKey = loadFirebaseWebApiKey();
+  if (!apiKey || !idToken) return null;
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        displayName?: string;
+        photoUrl?: string;
+      }>;
+    };
+    const user = data.users?.[0];
+    if (!user?.localId || !user?.email) return null;
+    return {
+      uid: user.localId,
+      email: user.email.trim().toLowerCase(),
+      name: (user.displayName || user.email.split('@')[0] || 'VYNOIR Member').trim().slice(0, 80),
+      photoUrl: typeof user.photoUrl === 'string' ? user.photoUrl.trim().slice(0, 500) : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function toPublicCustomerProfile(c: CustomerRecord) {
+  return {
+    id: c.id,
+    name: c.name,
+    email: c.email,
+    phone: c.phone || '',
+    address: c.address || '',
+    photoUrl: c.photoUrl,
+    provider: c.provider,
+    createdAt: c.createdAt,
+  };
+}
+
+function buildAdminCustomerList() {
+  const customers = storeDb.customers
+    .map((c) => {
+      const myOrders = storeDb.customerOrders.filter(
+        (o) =>
+          o.customerId === c.id ||
+          (o.customerEmail && o.customerEmail.toLowerCase() === c.email.toLowerCase())
+      );
+      const totalSpentPKR = myOrders.reduce((sum, o) => sum + (Number(o.totalPKR) || 0), 0);
+      const thread = storeDb.chatThreads[c.id];
+      return {
+        id: c.id,
+        name: c.name,
+        email: c.email,
+        phone: c.phone || '',
+        address: c.address || '',
+        photoUrl: c.photoUrl,
+        provider: c.provider,
+        createdAt: c.createdAt,
+        lastLoginAt: c.lastLoginAt || c.createdAt,
+        loginCount: Math.max(1, Number(c.loginCount) || 1),
+        lastDevice: c.lastDevice || 'desktop',
+        orderCount: myOrders.length,
+        totalSpentPKR,
+        messageCount: thread?.messages.length || 0,
+      };
+    })
+    .sort((a, b) => b.lastLoginAt.localeCompare(a.lastLoginAt));
+
+  return {
+    customers,
+    totalCustomers: customers.length,
+    totalLogins: customers.reduce((sum, c) => sum + c.loginCount, 0),
+    googleCount: customers.filter((c) => c.provider === 'google').length,
+    emailCount: customers.filter((c) => c.provider === 'email').length,
+  };
+}
+
 function createInitialDb(): StoreDatabase {
   return {
     adminKeyHash: null,
+    sessionSecret: crypto.randomBytes(32).toString('hex'),
     products: DEFAULT_PRODUCTS.map((p) => ({ ...p })),
     settings: { ...DEFAULT_SETTINGS },
     adConfig: {
@@ -354,6 +718,87 @@ function createInitialDb(): StoreDatabase {
     },
     reviews: [],
     subAdmins: [],
+    analytics: createEmptyAnalytics(),
+    customerOrders: [],
+    customers: [],
+    chatThreads: {},
+  };
+}
+
+function hydrateStoreDb(parsed: Partial<StoreDatabase>): StoreDatabase {
+  const base = createInitialDb();
+  const rawAnalytics = (parsed.analytics || {}) as Partial<AnalyticsSummary>;
+  return {
+    adminKeyHash: typeof parsed.adminKeyHash === 'string' ? parsed.adminKeyHash : null,
+    sessionSecret:
+      typeof parsed.sessionSecret === 'string' && parsed.sessionSecret.length >= 32
+        ? parsed.sessionSecret
+        : base.sessionSecret,
+    products:
+      Array.isArray(parsed.products) && parsed.products.length > 0
+        ? parsed.products
+        : base.products,
+    settings: {
+      ...base.settings,
+      ...(parsed.settings || {}),
+    },
+    adConfig: {
+      ...base.adConfig,
+      ...(parsed.adConfig || {}),
+      slots: {
+        topBanner: {
+          ...base.adConfig.slots.topBanner,
+          ...(parsed.adConfig?.slots?.topBanner || {}),
+        },
+        midCatalog: {
+          ...base.adConfig.slots.midCatalog,
+          ...(parsed.adConfig?.slots?.midCatalog || {}),
+        },
+        beforeFooter: {
+          ...base.adConfig.slots.beforeFooter,
+          ...(parsed.adConfig?.slots?.beforeFooter || {}),
+        },
+        stickyBottom: {
+          ...base.adConfig.slots.stickyBottom,
+          ...(parsed.adConfig?.slots?.stickyBottom || {}),
+        },
+      },
+    },
+    reviews: Array.isArray(parsed.reviews) ? parsed.reviews : [],
+    subAdmins: Array.isArray(parsed.subAdmins) ? parsed.subAdmins : [],
+    analytics: {
+      totalVisits: Number(rawAnalytics.totalVisits) || 0,
+      totalPageViews: Number(rawAnalytics.totalPageViews) || 0,
+      totalClicks: Number(rawAnalytics.totalClicks) || 0,
+      productClicks: Number(rawAnalytics.productClicks) || 0,
+      addToCartClicks: Number(rawAnalytics.addToCartClicks) || 0,
+      whatsappClicks: Number(rawAnalytics.whatsappClicks) || 0,
+      checkoutClicks: Number(rawAnalytics.checkoutClicks) || 0,
+      deviceCounts: {
+        mobile: Number(rawAnalytics.deviceCounts?.mobile) || 0,
+        desktop: Number(rawAnalytics.deviceCounts?.desktop) || 0,
+        tablet: Number(rawAnalytics.deviceCounts?.tablet) || 0,
+      },
+      sourceCounts:
+        rawAnalytics.sourceCounts && typeof rawAnalytics.sourceCounts === 'object'
+          ? rawAnalytics.sourceCounts
+          : {},
+      topProducts:
+        rawAnalytics.topProducts && typeof rawAnalytics.topProducts === 'object'
+          ? rawAnalytics.topProducts
+          : {},
+      dailyStats:
+        rawAnalytics.dailyStats && typeof rawAnalytics.dailyStats === 'object'
+          ? rawAnalytics.dailyStats
+          : {},
+      recentEvents: Array.isArray(rawAnalytics.recentEvents) ? rawAnalytics.recentEvents : [],
+      lastUpdatedAt:
+        typeof rawAnalytics.lastUpdatedAt === 'string' ? rawAnalytics.lastUpdatedAt : null,
+    },
+    customerOrders: Array.isArray(parsed.customerOrders) ? parsed.customerOrders : [],
+    customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+    chatThreads:
+      parsed.chatThreads && typeof parsed.chatThreads === 'object' ? parsed.chatThreads : {},
   };
 }
 
@@ -363,51 +808,79 @@ function loadStoreDbFromDisk(): StoreDatabase {
       return createInitialDb();
     }
     const raw = fs.readFileSync(STORE_FILE, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<StoreDatabase>;
-    const base = createInitialDb();
-    return {
-      adminKeyHash: typeof parsed.adminKeyHash === 'string' ? parsed.adminKeyHash : null,
-      products:
-        Array.isArray(parsed.products) && parsed.products.length > 0
-          ? parsed.products
-          : base.products,
-      settings: {
-        ...base.settings,
-        ...(parsed.settings || {}),
-      },
-      adConfig: {
-        ...base.adConfig,
-        ...(parsed.adConfig || {}),
-        slots: {
-          topBanner: {
-            ...base.adConfig.slots.topBanner,
-            ...(parsed.adConfig?.slots?.topBanner || {}),
-          },
-          midCatalog: {
-            ...base.adConfig.slots.midCatalog,
-            ...(parsed.adConfig?.slots?.midCatalog || {}),
-          },
-          beforeFooter: {
-            ...base.adConfig.slots.beforeFooter,
-            ...(parsed.adConfig?.slots?.beforeFooter || {}),
-          },
-          stickyBottom: {
-            ...base.adConfig.slots.stickyBottom,
-            ...(parsed.adConfig?.slots?.stickyBottom || {}),
-          },
-        },
-      },
-      reviews: Array.isArray(parsed.reviews) ? parsed.reviews : [],
-      subAdmins: Array.isArray(parsed.subAdmins) ? parsed.subAdmins : [],
-    };
+    return hydrateStoreDb(JSON.parse(raw) as Partial<StoreDatabase>);
   } catch {
     return createInitialDb();
   }
 }
 
 let storeDb: StoreDatabase = loadStoreDbFromDisk();
+let lastRedisSyncAt = 0;
+const REDIS_PUBLIC_CACHE_MS = 3000;
 
-function persistStoreDb(): void {
+async function ensureStoreLoaded(forceFresh = false): Promise<StoreDatabase> {
+  const redis = getRedisCredentials();
+  if (!redis) {
+    return storeDb;
+  }
+
+  const now = Date.now();
+  if (!forceFresh && lastRedisSyncAt > 0 && now - lastRedisSyncAt < REDIS_PUBLIC_CACHE_MS) {
+    return storeDb;
+  }
+
+  try {
+    const res = await fetch(`${redis.url}/get/${encodeURIComponent(REDIS_STORE_KEY)}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${redis.token}`,
+      },
+      cache: 'no-store',
+    });
+
+    if (res.ok) {
+      const data = (await res.json()) as { result?: string | null };
+      if (typeof data.result === 'string' && data.result.trim()) {
+        storeDb = hydrateStoreDb(JSON.parse(data.result) as Partial<StoreDatabase>);
+      }
+      lastRedisSyncAt = Date.now();
+    }
+  } catch (err) {
+    console.error('Upstash Redis read fallback to memory:', err);
+  }
+
+  return storeDb;
+}
+
+async function persistStoreDb(): Promise<void> {
+  if (!storeDb.sessionSecret || storeDb.sessionSecret.length < 32) {
+    storeDb.sessionSecret = crypto.randomBytes(32).toString('hex');
+  }
+
+  const serialized = JSON.stringify(storeDb);
+  const redis = getRedisCredentials();
+
+  if (redis) {
+    try {
+      const res = await fetch(redis.url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${redis.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(['SET', REDIS_STORE_KEY, serialized]),
+      });
+      if (res.ok) {
+        lastRedisSyncAt = Date.now();
+      } else {
+        console.error('Upstash Redis write failed with status:', res.status);
+      }
+    } catch (err) {
+      console.error('Failed to persist VYNOIR store to Upstash Redis:', err);
+    }
+  }
+
+  // Also persist locally when writable (standard Node / Cloud Run / warm container)
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -416,12 +889,55 @@ function persistStoreDb(): void {
     fs.writeFileSync(tempFile, JSON.stringify(storeDb, null, 2), 'utf-8');
     fs.renameSync(tempFile, STORE_FILE);
   } catch (err) {
-    console.error('Failed to persist VYNOIR store database:', err);
+    if (!redis) {
+      console.error('Failed to persist VYNOIR store database to disk:', err);
+    }
   }
 }
 
 export function getStoreAdConfig(): AdConfigRecord {
   return storeDb.adConfig;
+}
+
+// Get current date key in Pakistan Standard Time (YYYY-MM-DD)
+function getPktDateKey(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Karachi',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    if (/^\d{4}-\d{2}-\d{2}$/.test(parts)) return parts;
+  } catch {
+    // Fallback below
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+function pruneOldDailyStats(dailyStats: Record<string, DailyAnalyticsStat>): void {
+  const keys = Object.keys(dailyStats).sort();
+  if (keys.length <= 30) return;
+  const toDelete = keys.slice(0, keys.length - 30);
+  for (const k of toDelete) {
+    delete dailyStats[k];
+  }
+}
+
+function ensureTodayBucket(analytics: AnalyticsSummary): DailyAnalyticsStat {
+  const dateKey = getPktDateKey();
+  if (!analytics.dailyStats[dateKey]) {
+    analytics.dailyStats[dateKey] = {
+      date: dateKey,
+      visits: 0,
+      pageViews: 0,
+      clicks: 0,
+      whatsapp: 0,
+      orders: 0,
+    };
+    pruneOldDailyStats(analytics.dailyStats);
+  }
+  return analytics.dailyStats[dateKey];
 }
 
 // Validation helpers
@@ -523,42 +1039,94 @@ export function isAssetOrApiPath(pathname: string): boolean {
   );
 }
 
-// Express Auth Middlewares
-function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const header = req.headers.authorization || '';
-  const match = header.match(/^Bearer\s+(.+)$/i);
-  if (!match) {
-    res.status(401).json({ error: 'Authentication required. Please sign in.' });
-    return;
-  }
+// Express Auth Middlewares (async-safe, always loads fresh state from Redis)
+async function requireAdmin(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    await ensureStoreLoaded(true);
 
-  const payload = verifySignedToken(match[1].trim());
-  if (!payload) {
-    res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
-    return;
-  }
-
-  // Live check: if Sub-Admin was revoked by Main Admin, block immediately on every device
-  if (payload.role === 'sub') {
-    const activeSub = storeDb.subAdmins.find((sa) => sa.id === payload.subAdminId);
-    if (!activeSub) {
-      res.status(401).json({ error: 'Your Sub-Admin access has been revoked.' });
+    const header = req.headers.authorization || '';
+    const match = header.match(/^Bearer\s+(.+)$/i);
+    if (!match) {
+      res.status(401).json({ error: 'Authentication required. Please sign in.' });
       return;
     }
-  }
 
-  req.adminSession = payload;
-  next();
+    const payload = verifySignedToken(match[1].trim());
+    if (!payload) {
+      res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
+      return;
+    }
+
+    // Live check: if Sub-Admin was revoked by Main Admin, block immediately on every device
+    if (payload.role === 'sub') {
+      const activeSub = storeDb.subAdmins.find((sa) => sa.id === payload.subAdminId);
+      if (!activeSub) {
+        res.status(401).json({ error: 'Your Sub-Admin access has been revoked.' });
+        return;
+      }
+    }
+
+    req.adminSession = payload;
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
-function requireMainAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  requireAdmin(req, res, () => {
+function requireMainAdmin(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  void requireAdmin(req, res, (err?: unknown) => {
+    if (err) {
+      next(err);
+      return;
+    }
     if (req.adminSession?.role !== 'main') {
       res.status(403).json({ error: 'Only the Main Admin can perform this action.' });
       return;
     }
     next();
   });
+}
+
+async function requireCustomer(
+  req: CustomerAuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    await ensureStoreLoaded(true);
+
+    const header = req.headers.authorization || '';
+    const match = header.match(/^Bearer\s+(.+)$/i);
+    if (!match) {
+      res.status(401).json({ error: 'Please sign in to your VYNOIR account first.' });
+      return;
+    }
+
+    const payload = verifyCustomerToken(match[1].trim());
+    if (!payload) {
+      res.status(401).json({ error: 'Your session expired. Please sign in again.' });
+      return;
+    }
+
+    const exists = storeDb.customers.find((c) => c.id === payload.customerId);
+    if (!exists) {
+      res.status(401).json({ error: 'Account not found. Please sign in again.' });
+      return;
+    }
+
+    req.customerSession = payload;
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
 export function createVynoirApiApp(modeLabel?: string): express.Express {
@@ -571,15 +1139,18 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
   // PUBLIC STOREFRONT & VERIFICATION ROUTES
   // =========================================================================
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
+    await ensureStoreLoaded(false);
     res.status(200).json({
       ok: true,
       mode: modeLabel || (process.env.VERCEL ? 'vercel' : process.env.NODE_ENV || 'production'),
+      storageMode: getStorageMode(),
     });
   });
 
-  // Live Storefront State (Products/Prices, Settings, Ads, Reviews — identical for every visitor)
-  app.get('/api/store', (_req, res) => {
+  // Live Storefront State (Products/Prices, Settings, Ads, Reviews — NO customer PII or secrets!)
+  app.get('/api/store', async (_req, res) => {
+    await ensureStoreLoaded(false);
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       products: storeDb.products,
@@ -589,8 +1160,502 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     });
   });
 
+  // Public Storefront Visit & Click Analytics Collector (Rate-Limited & Privacy-Safe)
+  app.post('/api/analytics/event', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`analytics:${ip}`, 150, 5 * 60 * 1000)) {
+      res.status(429).json({ ok: false });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawType = typeof body.type === 'string' ? body.type.trim() : '';
+    const validTypes: AnalyticsEventType[] = [
+      'visit',
+      'page_view',
+      'product_click',
+      'add_to_cart',
+      'whatsapp_click',
+      'checkout_click',
+      'category_click',
+    ];
+    if (!validTypes.includes(rawType as AnalyticsEventType)) {
+      res.status(400).json({ ok: false, error: 'Invalid event type.' });
+      return;
+    }
+    const eventType = rawType as AnalyticsEventType;
+
+    const rawDevice = typeof body.device === 'string' ? body.device.trim().toLowerCase() : 'desktop';
+    const device: 'mobile' | 'desktop' | 'tablet' =
+      rawDevice === 'mobile' || rawDevice === 'tablet' ? rawDevice : 'desktop';
+
+    const source =
+      typeof body.source === 'string' && body.source.trim()
+        ? body.source.trim().replace(/[^a-zA-Z0-9._\-\s]/g, '').slice(0, 40) || 'Direct'
+        : 'Direct';
+
+    const label =
+      typeof body.label === 'string' ? body.label.trim().slice(0, 100) : eventType;
+    const productId =
+      typeof body.productId === 'string' ? body.productId.trim().slice(0, 80) : '';
+    const productName =
+      typeof body.productName === 'string' ? body.productName.trim().slice(0, 120) : '';
+
+    await ensureStoreLoaded(true);
+    const analytics = storeDb.analytics;
+    const today = ensureTodayBucket(analytics);
+
+    if (eventType === 'visit') {
+      analytics.totalVisits += 1;
+      analytics.totalPageViews += 1;
+      today.visits += 1;
+      today.pageViews += 1;
+      analytics.deviceCounts[device] = (analytics.deviceCounts[device] || 0) + 1;
+      analytics.sourceCounts[source] = (analytics.sourceCounts[source] || 0) + 1;
+    } else if (eventType === 'page_view') {
+      analytics.totalPageViews += 1;
+      today.pageViews += 1;
+    } else {
+      analytics.totalClicks += 1;
+      today.clicks += 1;
+
+      if (eventType === 'product_click') {
+        analytics.productClicks += 1;
+        if (productId && productName) {
+          const existing = analytics.topProducts[productId] || {
+            productId,
+            productName,
+            clicks: 0,
+            addToCart: 0,
+          };
+          existing.productName = productName;
+          existing.clicks += 1;
+          analytics.topProducts[productId] = existing;
+        }
+      } else if (eventType === 'add_to_cart') {
+        analytics.addToCartClicks += 1;
+        if (productId && productName) {
+          const existing = analytics.topProducts[productId] || {
+            productId,
+            productName,
+            clicks: 0,
+            addToCart: 0,
+          };
+          existing.productName = productName;
+          existing.addToCart += 1;
+          analytics.topProducts[productId] = existing;
+        }
+      } else if (eventType === 'whatsapp_click') {
+        analytics.whatsappClicks += 1;
+        today.whatsapp += 1;
+      } else if (eventType === 'checkout_click') {
+        analytics.checkoutClicks += 1;
+        today.orders += 1;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    analytics.lastUpdatedAt = nowIso;
+    analytics.recentEvents = [
+      {
+        id: `evt-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        type: eventType,
+        label: productName || label || eventType,
+        device,
+        source,
+        timestamp: nowIso,
+      },
+      ...analytics.recentEvents,
+    ].slice(0, 40);
+
+    await persistStoreDb();
+    res.status(200).json({ ok: true });
+  });
+
+  // Public Customer Order Lead Logging (Saved securely on server; readable ONLY by Main Admin)
+  app.post('/api/orders', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`order:${ip}`, 15, 10 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'Too many requests.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const orderRef =
+      typeof body.orderRef === 'string' && body.orderRef.trim()
+        ? body.orderRef.trim().slice(0, 32)
+        : `VYN-${Math.floor(1000 + Math.random() * 9000)}`;
+    const customerName =
+      typeof body.customerName === 'string' ? body.customerName.trim().slice(0, 100) : '';
+    const customerPhone =
+      typeof body.customerPhone === 'string' ? body.customerPhone.trim().slice(0, 40) : '';
+    const customerAddress =
+      typeof body.customerAddress === 'string' ? body.customerAddress.trim().slice(0, 300) : '';
+    const paymentMethod: 'cod' | 'bank' = body.paymentMethod === 'bank' ? 'bank' : 'cod';
+    const itemsSummary =
+      typeof body.itemsSummary === 'string' ? body.itemsSummary.trim().slice(0, 500) : '';
+    const itemCount = Math.max(1, Math.min(99, Math.round(Number(body.itemCount) || 1)));
+    const totalPKR = Math.max(0, Math.min(10_000_000, Math.round(Number(body.totalPKR) || 0)));
+
+    if (!itemsSummary) {
+      res.status(400).json({ ok: false, error: 'Order items are required.' });
+      return;
+    }
+
+    await ensureStoreLoaded(true);
+
+    // If customer is signed in, attach their verified customerId & email to the order
+    let linkedCustomerId: string | undefined;
+    let linkedCustomerEmail: string | undefined;
+    const authHeader = req.headers.authorization || '';
+    const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (bearerMatch) {
+      const cSession = verifyCustomerToken(bearerMatch[1].trim());
+      if (cSession) {
+        linkedCustomerId = cSession.customerId;
+        linkedCustomerEmail = cSession.email;
+        const linkedCustomer = storeDb.customers.find((c) => c.id === cSession.customerId);
+        if (linkedCustomer) {
+          if (!linkedCustomer.phone && customerPhone) linkedCustomer.phone = customerPhone;
+          if (!linkedCustomer.address && customerAddress) linkedCustomer.address = customerAddress;
+        }
+      }
+    }
+
+    const record: CustomerOrderRecord = {
+      id: `ord-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      orderRef,
+      customerId: linkedCustomerId,
+      customerEmail: linkedCustomerEmail,
+      customerName: customerName || 'WhatsApp Customer',
+      customerPhone: customerPhone || 'Shared on WhatsApp',
+      customerAddress: customerAddress || 'Shared on WhatsApp',
+      paymentMethod,
+      itemsSummary,
+      itemCount,
+      totalPKR,
+      createdAt: new Date().toISOString(),
+    };
+
+    storeDb.customerOrders = [record, ...storeDb.customerOrders].slice(0, 200);
+    const today = ensureTodayBucket(storeDb.analytics);
+    storeDb.analytics.checkoutClicks += 1;
+    storeDb.analytics.totalClicks += 1;
+    today.clicks += 1;
+    today.orders += 1;
+    storeDb.analytics.lastUpdatedAt = record.createdAt;
+
+    await persistStoreDb();
+    res.status(201).json({ ok: true, orderId: record.id, order: record });
+  });
+
+  // =========================================================================
+  // CUSTOMER ACCOUNT AUTH (EMAIL/PASSWORD + GOOGLE) & PRIVATE 1-ON-1 CHAT
+  // =========================================================================
+
+  app.post('/api/customer/register', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`cust_auth:${ip}`, 15, 10 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many attempts. Please wait a few minutes.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 120) : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 30) : '';
+
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Please enter your full name.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    if (password.length < 6 || password.length > 100) {
+      res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+      return;
+    }
+
+    await ensureStoreLoaded(true);
+
+    if (storeDb.customers.some((c) => c.email.toLowerCase() === email)) {
+      res.status(409).json({ error: 'An account with this email already exists. Please Sign In.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const created: CustomerRecord = {
+      id: `cust-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      name,
+      email,
+      phone,
+      address: '',
+      provider: 'email',
+      passwordHash: hashSecret(password),
+      createdAt: nowIso,
+      lastLoginAt: nowIso,
+      loginCount: 1,
+      lastDevice: detectRequestDevice(req),
+    };
+
+    storeDb.customers = [created, ...storeDb.customers].slice(0, 2000);
+    await persistStoreDb();
+
+    const token = createCustomerToken({
+      customerId: created.id,
+      email: created.email,
+      name: created.name,
+    });
+
+    res.status(201).json({
+      token,
+      profile: toPublicCustomerProfile(created),
+    });
+  });
+
+  app.post('/api/customer/login', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`cust_auth:${ip}`, 20, 10 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many login attempts. Please wait 10 minutes.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    if (!email || !password) {
+      res.status(400).json({ error: 'Please enter both email and password.' });
+      return;
+    }
+
+    await ensureStoreLoaded(true);
+
+    const existing = storeDb.customers.find((c) => c.email.toLowerCase() === email);
+    if (!existing || !existing.passwordHash || !verifyHashedSecret(password, existing.passwordHash)) {
+      if (existing && existing.provider === 'google' && !existing.passwordHash) {
+        res.status(401).json({
+          error: 'This email is registered with Google Sign-In. Please continue with Google.',
+        });
+        return;
+      }
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    existing.lastLoginAt = new Date().toISOString();
+    existing.loginCount = Math.max(0, Number(existing.loginCount) || 0) + 1;
+    existing.lastDevice = detectRequestDevice(req);
+    await persistStoreDb();
+
+    const token = createCustomerToken({
+      customerId: existing.id,
+      email: existing.email,
+      name: existing.name,
+    });
+
+    res.json({
+      token,
+      profile: toPublicCustomerProfile(existing),
+    });
+  });
+
+  app.post('/api/customer/auth/google', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`cust_auth:${ip}`, 20, 10 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many sign-in attempts. Please wait a few minutes.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
+    if (!idToken) {
+      res.status(400).json({ error: 'Missing Google sign-in token.' });
+      return;
+    }
+
+    const verified = await verifyFirebaseIdTokenWithGoogle(idToken);
+    if (!verified) {
+      res.status(401).json({ error: 'Google sign-in could not be verified. Please try again.' });
+      return;
+    }
+
+    await ensureStoreLoaded(true);
+
+    const nowIso = new Date().toISOString();
+    const device = detectRequestDevice(req);
+    let customer = storeDb.customers.find(
+      (c) => c.email.toLowerCase() === verified.email || c.googleUid === verified.uid
+    );
+
+    if (!customer) {
+      customer = {
+        id: `cust-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+        name: verified.name,
+        email: verified.email,
+        phone: '',
+        address: '',
+        photoUrl: verified.photoUrl,
+        provider: 'google',
+        googleUid: verified.uid,
+        createdAt: nowIso,
+        lastLoginAt: nowIso,
+        loginCount: 1,
+        lastDevice: device,
+      };
+      storeDb.customers = [customer, ...storeDb.customers].slice(0, 2000);
+    } else {
+      customer.googleUid = verified.uid;
+      if (verified.photoUrl) customer.photoUrl = verified.photoUrl;
+      if (!customer.name && verified.name) customer.name = verified.name;
+      customer.lastLoginAt = nowIso;
+      customer.loginCount = Math.max(0, Number(customer.loginCount) || 0) + 1;
+      customer.lastDevice = device;
+    }
+
+    await persistStoreDb();
+
+    const token = createCustomerToken({
+      customerId: customer.id,
+      email: customer.email,
+      name: customer.name,
+    });
+
+    res.json({
+      token,
+      profile: toPublicCustomerProfile(customer),
+    });
+  });
+
+  app.get('/api/customer/me', requireCustomer, (req: CustomerAuthenticatedRequest, res) => {
+    const cId = req.customerSession!.customerId;
+    const customer = storeDb.customers.find((c) => c.id === cId);
+    if (!customer) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const myOrders = storeDb.customerOrders.filter(
+      (o) =>
+        o.customerId === customer.id ||
+        (o.customerEmail && o.customerEmail.toLowerCase() === customer.email.toLowerCase())
+    );
+    const thread = storeDb.chatThreads[customer.id];
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      profile: toPublicCustomerProfile(customer),
+      orders: myOrders,
+      unreadMessages: thread?.unreadByCustomer || 0,
+    });
+  });
+
+  app.put('/api/customer/profile', requireCustomer, async (req: CustomerAuthenticatedRequest, res) => {
+    const cId = req.customerSession!.customerId;
+    const customer = storeDb.customers.find((c) => c.id === cId);
+    if (!customer) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : customer.name;
+    const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 30) : customer.phone;
+    const address =
+      typeof body.address === 'string' ? body.address.trim().slice(0, 300) : customer.address;
+
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Name must be at least 2 characters.' });
+      return;
+    }
+
+    customer.name = name;
+    customer.phone = phone;
+    customer.address = address;
+    if (storeDb.chatThreads[cId]) {
+      storeDb.chatThreads[cId].customerName = name;
+    }
+    await persistStoreDb();
+    res.json({ profile: toPublicCustomerProfile(customer) });
+  });
+
+  app.post('/api/customer/logout', requireCustomer, (req: CustomerAuthenticatedRequest, res) => {
+    if (req.customerSession) {
+      revokedTokens.set(req.customerSession.jti, req.customerSession.exp);
+    }
+    res.json({ ok: true });
+  });
+
+  // Strictly Private 1-on-1 Chat: Customer can ONLY read/write their OWN thread!
+  app.get('/api/customer/messages', requireCustomer, async (req: CustomerAuthenticatedRequest, res) => {
+    const cId = req.customerSession!.customerId;
+    const thread = storeDb.chatThreads[cId];
+    if (thread && thread.unreadByCustomer > 0) {
+      thread.unreadByCustomer = 0;
+      await persistStoreDb();
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      messages: thread?.messages || [],
+    });
+  });
+
+  app.post('/api/customer/messages', requireCustomer, async (req: CustomerAuthenticatedRequest, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`cust_msg:${ip}`, 40, 5 * 60 * 1000)) {
+      res.status(429).json({ error: 'Please wait a moment before sending another message.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 1000) : '';
+    if (!text) {
+      res.status(400).json({ error: 'Message cannot be empty.' });
+      return;
+    }
+
+    const cId = req.customerSession!.customerId;
+    const customer = storeDb.customers.find((c) => c.id === cId);
+    if (!customer) {
+      res.status(401).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const newMsg: ChatMessageRecord = {
+      id: `msg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      sender: 'customer',
+      senderName: customer.name,
+      text,
+      createdAt: nowIso,
+    };
+
+    const existing = storeDb.chatThreads[cId] || {
+      customerId: cId,
+      customerName: customer.name,
+      customerEmail: customer.email,
+      customerPhotoUrl: customer.photoUrl,
+      messages: [],
+      unreadByAdmin: 0,
+      unreadByCustomer: 0,
+      updatedAt: nowIso,
+    };
+
+    existing.customerName = customer.name;
+    existing.customerEmail = customer.email;
+    existing.customerPhotoUrl = customer.photoUrl;
+    existing.messages = [...existing.messages, newMsg].slice(-200);
+    existing.unreadByAdmin += 1;
+    existing.unreadByCustomer = 0;
+    existing.updatedAt = nowIso;
+    storeDb.chatThreads[cId] = existing;
+
+    await persistStoreDb();
+    res.status(201).json({ message: newMsg, messages: existing.messages });
+  });
+
   // Public Customer Review Submission (No Google Account Needed)
-  app.post('/api/reviews', (req, res) => {
+  app.post('/api/reviews', async (req, res) => {
     const ip = getClientIp(req);
     if (!checkRateLimit(`review:${ip}`, 10, 10 * 60 * 1000)) {
       res.status(429).json({ error: 'Too many reviews submitted. Please try again later.' });
@@ -618,6 +1683,8 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       return;
     }
 
+    await ensureStoreLoaded(true);
+
     const monthYear = new Date().toLocaleDateString('en-US', {
       month: 'long',
       year: 'numeric',
@@ -636,12 +1703,13 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     };
 
     storeDb.reviews = [newReview, ...storeDb.reviews].slice(0, 100);
-    persistStoreDb();
+    await persistStoreDb();
     res.status(201).json({ review: newReview });
   });
 
   // Dynamic ads.txt route for Google AdSense & Adsterra domain verification
-  app.get('/ads.txt', (_req, res) => {
+  app.get('/ads.txt', async (_req, res) => {
+    await ensureStoreLoaded(false);
     const normalizedClientId = extractAdSenseClientId(
       storeDb.adConfig.adsenseClientId,
       storeDb.adConfig.headCode
@@ -659,7 +1727,8 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
   });
 
   // Real AdSense / Adsterra server-side verification status endpoint
-  app.get('/api/ads-status', (_req, res) => {
+  app.get('/api/ads-status', async (_req, res) => {
+    await ensureStoreLoaded(false);
     const cfg = storeDb.adConfig;
     const normalizedClientId = extractAdSenseClientId(cfg.adsenseClientId, cfg.headCode);
     const headSnippet = buildHeadInjection(cfg);
@@ -681,20 +1750,27 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
   // ADMIN & SUB-ADMIN AUTHENTICATION ROUTES (ZERO GOOGLE ACCOUNT REQUIRED)
   // =========================================================================
 
-  app.get('/api/admin/status', (_req, res) => {
+  app.get('/api/admin/status', async (_req, res) => {
+    await ensureStoreLoaded(true);
     const envKeyConfigured = getEnvAdminKey().length > 0;
     const needsSetup = !envKeyConfigured && !storeDb.adminKeyHash;
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ needsSetup, envKeyConfigured });
+    res.json({
+      needsSetup,
+      envKeyConfigured,
+      storageMode: getStorageMode(),
+    });
   });
 
-  // One-time Main Admin Key setup (locks immediately once claimed or when ADMIN_KEY env is set)
-  app.post('/api/admin/setup', (req, res) => {
+  // One-time Main Admin Key setup (locks permanently once claimed or when ADMIN_KEY env is set)
+  app.post('/api/admin/setup', async (req, res) => {
     const ip = getClientIp(req);
     if (!checkRateLimit(`setup:${ip}`, 10, 10 * 60 * 1000)) {
       res.status(429).json({ error: 'Too many attempts. Please wait a few minutes.' });
       return;
     }
+
+    await ensureStoreLoaded(true);
 
     if (getEnvAdminKey().length > 0 || storeDb.adminKeyHash) {
       res.status(409).json({
@@ -711,7 +1787,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     }
 
     storeDb.adminKeyHash = hashSecret(adminKey);
-    persistStoreDb();
+    await persistStoreDb();
 
     const token = createSignedToken({
       role: 'main',
@@ -731,12 +1807,14 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
   });
 
   // Main Admin Login with Admin Key (works from any device, no Google account)
-  app.post('/api/admin/login/main', (req, res) => {
+  app.post('/api/admin/login/main', async (req, res) => {
     const ip = getClientIp(req);
     if (!checkRateLimit(`login:${ip}`, 20, 10 * 60 * 1000)) {
       res.status(429).json({ error: 'Too many login attempts. Please wait 10 minutes.' });
       return;
     }
+
+    await ensureStoreLoaded(true);
 
     const envKey = getEnvAdminKey();
     if (!envKey && !storeDb.adminKeyHash) {
@@ -765,6 +1843,11 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       return;
     }
 
+    // Ensure sessionSecret is persisted in shared storage before signing token
+    if (!process.env.SESSION_SECRET && getRedisCredentials()) {
+      await persistStoreDb();
+    }
+
     const token = createSignedToken({
       role: 'main',
       username: 'Main Admin',
@@ -783,12 +1866,14 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
   });
 
   // Sub-Admin Login with Username + Password (works from ANY phone/laptop, no Google account)
-  app.post('/api/admin/login/sub', (req, res) => {
+  app.post('/api/admin/login/sub', async (req, res) => {
     const ip = getClientIp(req);
     if (!checkRateLimit(`login:${ip}`, 20, 10 * 60 * 1000)) {
       res.status(429).json({ error: 'Too many login attempts. Please wait 10 minutes.' });
       return;
     }
+
+    await ensureStoreLoaded(true);
 
     const body = (req.body || {}) as Record<string, unknown>;
     const username =
@@ -849,7 +1934,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
   // PROTECTED PRODUCT ROUTES (MAIN ADMIN + SUB-ADMINS)
   // =========================================================================
 
-  app.post('/api/admin/products', requireAdmin, (req: AuthenticatedRequest, res) => {
+  app.post('/api/admin/products', requireAdmin, async (req: AuthenticatedRequest, res) => {
     const body = (req.body || {}) as Record<string, unknown>;
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 120) : '';
     const price = Math.round(Number(body.price));
@@ -895,11 +1980,11 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     };
 
     storeDb.products = [created, ...storeDb.products];
-    persistStoreDb();
+    await persistStoreDb();
     res.status(201).json({ product: created, products: storeDb.products });
   });
 
-  app.put('/api/admin/products/:id', requireAdmin, (req: AuthenticatedRequest, res) => {
+  app.put('/api/admin/products/:id', requireAdmin, async (req: AuthenticatedRequest, res) => {
     const productId = String(req.params.id || '').trim();
     const index = storeDb.products.findIndex((p) => p.id === productId);
     if (index === -1) {
@@ -952,11 +2037,11 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     };
 
     storeDb.products[index] = updated;
-    persistStoreDb();
+    await persistStoreDb();
     res.json({ product: updated, products: storeDb.products });
   });
 
-  app.post('/api/admin/products/bulk-price', requireAdmin, (req: AuthenticatedRequest, res) => {
+  app.post('/api/admin/products/bulk-price', requireAdmin, async (req: AuthenticatedRequest, res) => {
     const body = (req.body || {}) as Record<string, unknown>;
     const price = Math.round(Number(body.price));
     if (!Number.isFinite(price) || price <= 0 || price > 10_000_000) {
@@ -965,11 +2050,11 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     }
 
     storeDb.products = storeDb.products.map((p) => ({ ...p, price }));
-    persistStoreDb();
+    await persistStoreDb();
     res.json({ products: storeDb.products });
   });
 
-  app.delete('/api/admin/products/:id', requireAdmin, (req: AuthenticatedRequest, res) => {
+  app.delete('/api/admin/products/:id', requireAdmin, async (req: AuthenticatedRequest, res) => {
     const productId = String(req.params.id || '').trim();
     const before = storeDb.products.length;
     storeDb.products = storeDb.products.filter((p) => p.id !== productId);
@@ -977,13 +2062,133 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       res.status(404).json({ error: 'Product not found.' });
       return;
     }
-    persistStoreDb();
+    await persistStoreDb();
     res.json({ products: storeDb.products });
   });
 
   // =========================================================================
-  // MAIN ADMIN ONLY ROUTES: SUB-ADMINS, SETTINGS, ADS, ADMIN KEY
+  // MAIN ADMIN ONLY ROUTES: ANALYTICS, ORDERS, SUB-ADMINS, SETTINGS, ADS, KEY
   // =========================================================================
+
+  app.get('/api/admin/analytics', requireMainAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      analytics: storeDb.analytics,
+      customerOrders: storeDb.customerOrders,
+      storageMode: getStorageMode(),
+      envKeyConfigured: getEnvAdminKey().length > 0,
+    });
+  });
+
+  // Main Admin ONLY: Registered & Logged-in Customer Directory (Never exposes password hashes!)
+  app.get('/api/admin/customers', requireMainAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(buildAdminCustomerList());
+  });
+
+  app.delete('/api/admin/customers/:id', requireMainAdmin, async (req, res) => {
+    const customerId = String(req.params.id || '').trim();
+    const before = storeDb.customers.length;
+    storeDb.customers = storeDb.customers.filter((c) => c.id !== customerId);
+    if (storeDb.customers.length === before) {
+      res.status(404).json({ error: 'Customer account not found.' });
+      return;
+    }
+    await persistStoreDb();
+    res.json(buildAdminCustomerList());
+  });
+
+  // Main Admin ONLY: Private Customer Messages Inbox (View & Reply to Each Customer Privately)
+  app.get('/api/admin/messages', requireMainAdmin, (_req, res) => {
+    const threads = Object.values(storeDb.chatThreads).sort((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt)
+    );
+    const totalUnread = threads.reduce((sum, t) => sum + (t.unreadByAdmin || 0), 0);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ threads, totalUnread });
+  });
+
+  app.post('/api/admin/messages/:customerId/read', requireMainAdmin, async (req, res) => {
+    const customerId = String(req.params.customerId || '').trim();
+    const thread = storeDb.chatThreads[customerId];
+    if (!thread) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    if (thread.unreadByAdmin > 0) {
+      thread.unreadByAdmin = 0;
+      await persistStoreDb();
+    }
+    res.json({ thread });
+  });
+
+  app.post('/api/admin/messages/:customerId/reply', requireMainAdmin, async (req, res) => {
+    const customerId = String(req.params.customerId || '').trim();
+    const thread = storeDb.chatThreads[customerId];
+    if (!thread) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 1000) : '';
+    if (!text) {
+      res.status(400).json({ error: 'Reply message cannot be empty.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const reply: ChatMessageRecord = {
+      id: `msg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      sender: 'admin',
+      senderName: 'VYNOIR Admin',
+      text,
+      createdAt: nowIso,
+    };
+
+    thread.messages = [...thread.messages, reply].slice(-200);
+    thread.unreadByAdmin = 0;
+    thread.unreadByCustomer += 1;
+    thread.updatedAt = nowIso;
+
+    await persistStoreDb();
+    const threads = Object.values(storeDb.chatThreads).sort((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt)
+    );
+    res.status(201).json({ reply, thread, threads });
+  });
+
+  app.delete('/api/admin/messages/:customerId', requireMainAdmin, async (req, res) => {
+    const customerId = String(req.params.customerId || '').trim();
+    if (!storeDb.chatThreads[customerId]) {
+      res.status(404).json({ error: 'Conversation not found.' });
+      return;
+    }
+    delete storeDb.chatThreads[customerId];
+    await persistStoreDb();
+    const threads = Object.values(storeDb.chatThreads).sort((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt)
+    );
+    res.json({ threads });
+  });
+
+  app.delete('/api/admin/orders/:id', requireMainAdmin, async (req, res) => {
+    const orderId = String(req.params.id || '').trim();
+    const before = storeDb.customerOrders.length;
+    storeDb.customerOrders = storeDb.customerOrders.filter((o) => o.id !== orderId);
+    if (storeDb.customerOrders.length === before) {
+      res.status(404).json({ error: 'Order record not found.' });
+      return;
+    }
+    await persistStoreDb();
+    res.json({ customerOrders: storeDb.customerOrders });
+  });
+
+  app.post('/api/admin/analytics/reset', requireMainAdmin, async (_req, res) => {
+    storeDb.analytics = createEmptyAnalytics();
+    await persistStoreDb();
+    res.json({ analytics: storeDb.analytics });
+  });
 
   app.get('/api/admin/subadmins', requireMainAdmin, (_req, res) => {
     const safeList = storeDb.subAdmins.map(({ id, username, label, createdAt }) => ({
@@ -995,7 +2200,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     res.json({ subAdmins: safeList });
   });
 
-  app.post('/api/admin/subadmins', requireMainAdmin, (req, res) => {
+  app.post('/api/admin/subadmins', requireMainAdmin, async (req, res) => {
     const body = (req.body || {}) as Record<string, unknown>;
     const rawUsername = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
     const password = typeof body.password === 'string' ? body.password : '';
@@ -1028,7 +2233,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     };
 
     storeDb.subAdmins = [record, ...storeDb.subAdmins];
-    persistStoreDb();
+    await persistStoreDb();
 
     const safeList = storeDb.subAdmins.map(({ id, username, label: l, createdAt }) => ({
       id,
@@ -1048,7 +2253,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     });
   });
 
-  app.delete('/api/admin/subadmins/:id', requireMainAdmin, (req, res) => {
+  app.delete('/api/admin/subadmins/:id', requireMainAdmin, async (req, res) => {
     const subId = String(req.params.id || '').trim();
     const before = storeDb.subAdmins.length;
     storeDb.subAdmins = storeDb.subAdmins.filter((sa) => sa.id !== subId);
@@ -1056,7 +2261,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       res.status(404).json({ error: 'Sub-Admin not found.' });
       return;
     }
-    persistStoreDb();
+    await persistStoreDb();
     const safeList = storeDb.subAdmins.map(({ id, username, label, createdAt }) => ({
       id,
       username,
@@ -1066,7 +2271,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     res.json({ subAdmins: safeList });
   });
 
-  app.put('/api/admin/settings', requireMainAdmin, (req, res) => {
+  app.put('/api/admin/settings', requireMainAdmin, async (req, res) => {
     const body = (req.body || {}) as Record<string, unknown>;
     const whatsappNumber =
       typeof body.whatsappNumber === 'string'
@@ -1109,11 +2314,11 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
           : storeDb.settings.city,
     };
 
-    persistStoreDb();
+    await persistStoreDb();
     res.json({ settings: storeDb.settings });
   });
 
-  app.put('/api/admin/ads', requireMainAdmin, (req, res) => {
+  app.put('/api/admin/ads', requireMainAdmin, async (req, res) => {
     const body = (req.body || {}) as Partial<AdConfigRecord>;
     const headCode = typeof body.headCode === 'string' ? body.headCode.slice(0, 15_000) : '';
     const bodyCode = typeof body.bodyCode === 'string' ? body.bodyCode.slice(0, 15_000) : '';
@@ -1168,15 +2373,15 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       },
     };
 
-    persistStoreDb();
+    await persistStoreDb();
     res.json({ adConfig: storeDb.adConfig });
   });
 
-  app.put('/api/admin/key', requireMainAdmin, (req, res) => {
+  app.put('/api/admin/key', requireMainAdmin, async (req, res) => {
     if (getEnvAdminKey().length > 0) {
       res.status(400).json({
         error:
-          'Main Admin Key is controlled by the ADMIN_KEY server secret. Update ADMIN_KEY in your hosting/Vercel Environment Variables or AI Studio Secrets to change it.',
+          'Main Admin Key is controlled by the ADMIN_KEY server secret. Update ADMIN_KEY in Vercel Environment Variables or AI Studio Secrets to change it.',
       });
       return;
     }
@@ -1195,7 +2400,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     }
 
     storeDb.adminKeyHash = hashSecret(newKey);
-    persistStoreDb();
+    await persistStoreDb();
     res.json({ ok: true });
   });
 

@@ -3,6 +3,7 @@ import { Minus, Plus, ShoppingBag, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { formatPKR, toWhatsAppDigits } from '../data/defaults';
 import { Product, StoreSettings } from '../types';
+import { recordCustomerOrder, trackAnalyticsEvent } from '../utils/analytics';
 import { ProductImage } from './ProductImage';
 import { WhatsAppIcon } from './WhatsAppIcon';
 
@@ -183,6 +184,24 @@ export function ProductDetailModal({
                   href={directWhatsappUrl}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={() => {
+                    const ref = `VYN-${Math.floor(1000 + Math.random() * 9000)}`;
+                    trackAnalyticsEvent('whatsapp_click', {
+                      label: `Direct Order: ${product.name}`,
+                      productId: product.id,
+                      productName: product.name,
+                    });
+                    recordCustomerOrder({
+                      orderRef: ref,
+                      customerName: 'Direct WhatsApp Inquiry',
+                      customerPhone: 'Shared on WhatsApp',
+                      customerAddress: 'Shared on WhatsApp',
+                      paymentMethod: 'cod',
+                      itemsSummary: `${product.name} (${product.size}) × ${quantity}`,
+                      itemCount: quantity,
+                      totalPKR: product.price * quantity,
+                    });
+                  }}
                   className="inline-flex h-12 w-full items-center justify-center gap-2 border border-[#2A261F] px-5 text-sm font-medium text-[#F5F1E8] transition-colors hover:border-[#C9A45C] hover:text-[#E2C587]"
                 >
                   <WhatsAppIcon className="h-4 w-4 text-[#25D366]" />

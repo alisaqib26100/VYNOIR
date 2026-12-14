@@ -3,8 +3,11 @@ import { Search, X } from 'lucide-react';
 import { AdSlot, GlobalAdScripts } from './components/AdManager';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AdminLoginModal } from './components/AdminLoginModal';
+import { BottomNavBar, BottomNavTab } from './components/BottomNavBar';
 import { CartDrawer } from './components/CartDrawer';
 import { CraftsmanshipSection } from './components/CraftsmanshipSection';
+import { CustomerChatModal } from './components/CustomerChatModal';
+import { CustomerProfileModal } from './components/CustomerProfileModal';
 import { Footer } from './components/Footer';
 import { Hero } from './components/Hero';
 import { LandingIntro } from './components/LandingIntro';
@@ -28,8 +31,13 @@ import {
 } from './data/defaults';
 import {
   AdConfig,
+  AdminAnalyticsPayload,
+  AdminCustomersPayload,
   AdminSession,
   CartItem,
+  ChatThreadSummary,
+  CustomerOrderRecord,
+  CustomerProfile,
   Product,
   Review,
   StoreSettings,
@@ -37,6 +45,7 @@ import {
   ToastMessage,
   ToastType,
 } from './types';
+import { trackAnalyticsEvent, trackStorefrontVisitOnce } from './utils/analytics';
 
 function createSafeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -68,10 +77,27 @@ export default function App() {
   const [adConfig, setAdConfig] = useState<AdConfig>(DEFAULT_AD_CONFIG);
   const [serverReviews, setServerReviews] = useState<Review[]>([]);
   const [subAdmins, setSubAdmins] = useState<SubAdmin[]>([]);
+  const [analyticsData, setAnalyticsData] = useState<AdminAnalyticsPayload | null>(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+
+  // Main Admin Private Customer Messages Inbox
+  const [adminChatThreads, setAdminChatThreads] = useState<ChatThreadSummary[]>([]);
+  const [adminUnreadMessages, setAdminUnreadMessages] = useState(0);
+  const [loadingAdminMessages, setLoadingAdminMessages] = useState(false);
+
+  // Main Admin Registered & Logged-In Customers Directory
+  const [adminCustomersData, setAdminCustomersData] = useState<AdminCustomersPayload | null>(null);
+  const [loadingAdminCustomers, setLoadingAdminCustomers] = useState(false);
 
   // Admin Session & Bearer Token (held strictly in JS memory, never in localStorage/sessionStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
+
+  // Customer Account Session & Bearer Token (held strictly in JS memory, never in localStorage/sessionStorage)
+  const [customerToken, setCustomerToken] = useState<string | null>(null);
+  const [customerProfile, setCustomerProfile] = useState<CustomerProfile | null>(null);
+  const [customerOrders, setCustomerOrders] = useState<CustomerOrderRecord[]>([]);
+  const [unreadCustomerMessages, setUnreadCustomerMessages] = useState(0);
 
   // Personal Visitor Cart (browser-local, prices auto-synced to live server catalog)
   const [cart, setCart] = useState<CartItem[]>(() =>
@@ -84,6 +110,10 @@ export default function App() {
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [isCartOpen, setIsCartOpen] = useState(false);
+  const [isChatOpen, setIsChatOpen] = useState(false);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [profilePromptReason, setProfilePromptReason] = useState<string | null>(null);
+  const [returnToChatAfterAuth, setReturnToChatAfterAuth] = useState(false);
   const [isAdminLoginOpen, setIsAdminLoginOpen] = useState(() => isAdminUrlRequested());
   const [adminLoginInitialMode, setAdminLoginInitialMode] = useState<'main' | 'sub'>(() =>
     getRequestedAdminMode()
@@ -165,6 +195,7 @@ export default function App() {
   }, [applyLiveProducts]);
 
   useEffect(() => {
+    trackStorefrontVisitOnce();
     void fetchStorefront();
     const handleFocus = () => {
       void fetchStorefront();
@@ -250,9 +281,102 @@ export default function App() {
     }
   }, [adminSession?.role, adminToken, adminFetch]);
 
+  const fetchAdminAnalytics = useCallback(async () => {
+    if (adminSession?.role !== 'main' || !adminToken) {
+      setAnalyticsData(null);
+      return;
+    }
+    setLoadingAnalytics(true);
+    try {
+      const result = await adminFetch<AdminAnalyticsPayload>('/api/admin/analytics');
+      if (result.ok && result.data) {
+        setAnalyticsData(result.data);
+      }
+    } finally {
+      setLoadingAnalytics(false);
+    }
+  }, [adminSession?.role, adminToken, adminFetch]);
+
+  const fetchAdminMessages = useCallback(async () => {
+    if (adminSession?.role !== 'main' || !adminToken) {
+      setAdminChatThreads([]);
+      setAdminUnreadMessages(0);
+      return;
+    }
+    setLoadingAdminMessages(true);
+    try {
+      const result = await adminFetch<{
+        threads: ChatThreadSummary[];
+        totalUnread: number;
+      }>('/api/admin/messages');
+      if (result.ok && result.data) {
+        setAdminChatThreads(result.data.threads || []);
+        setAdminUnreadMessages(result.data.totalUnread || 0);
+      }
+    } finally {
+      setLoadingAdminMessages(false);
+    }
+  }, [adminSession?.role, adminToken, adminFetch]);
+
+  const fetchAdminCustomers = useCallback(async () => {
+    if (adminSession?.role !== 'main' || !adminToken) {
+      setAdminCustomersData(null);
+      return;
+    }
+    setLoadingAdminCustomers(true);
+    try {
+      const result = await adminFetch<AdminCustomersPayload>('/api/admin/customers');
+      if (result.ok && result.data) {
+        setAdminCustomersData(result.data);
+      }
+    } finally {
+      setLoadingAdminCustomers(false);
+    }
+  }, [adminSession?.role, adminToken, adminFetch]);
+
   useEffect(() => {
     void fetchSubAdmins();
-  }, [fetchSubAdmins]);
+    void fetchAdminAnalytics();
+    void fetchAdminMessages();
+    void fetchAdminCustomers();
+  }, [fetchSubAdmins, fetchAdminAnalytics, fetchAdminMessages, fetchAdminCustomers]);
+
+  // Customer Account Data Sync (Orders + Unread Admin Replies)
+  const fetchCustomerMe = useCallback(async (tokenOverride?: string) => {
+    const activeToken = tokenOverride ?? customerToken;
+    if (!activeToken) return;
+    try {
+      const res = await fetch('/api/customer/me', {
+        headers: { Authorization: `Bearer ${activeToken}` },
+        cache: 'no-store',
+      });
+      if (res.status === 401) {
+        setCustomerToken(null);
+        setCustomerProfile(null);
+        setCustomerOrders([]);
+        setUnreadCustomerMessages(0);
+        return;
+      }
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        profile?: CustomerProfile;
+        orders?: CustomerOrderRecord[];
+        unreadMessages?: number;
+      };
+      if (data.profile) setCustomerProfile(data.profile);
+      if (Array.isArray(data.orders)) setCustomerOrders(data.orders);
+      if (typeof data.unreadMessages === 'number') {
+        setUnreadCustomerMessages(data.unreadMessages);
+      }
+    } catch {
+      // Non-blocking sync
+    }
+  }, [customerToken]);
+
+  useEffect(() => {
+    if (!customerToken) return;
+    void fetchCustomerMe(customerToken);
+  }, [customerToken, fetchCustomerMe]);
 
   // Combined Reviews (Live server reviews first, followed by curated initial reviews)
   const reviews = useMemo(() => {
@@ -307,6 +431,11 @@ export default function App() {
           );
         }
         return [...prev, { product, quantity }];
+      });
+      trackAnalyticsEvent('add_to_cart', {
+        label: product.name,
+        productId: product.id,
+        productName: product.name,
       });
       notify(
         'success',
@@ -533,6 +662,38 @@ export default function App() {
     [adminFetch, notify]
   );
 
+  // Main Admin ONLY: Delete Order Lead & Reset Analytics Counters
+  const handleDeleteCustomerOrder = useCallback(
+    async (orderId: string) => {
+      const result = await adminFetch<{ customerOrders: CustomerOrderRecord[] }>(
+        `/api/admin/orders/${encodeURIComponent(orderId)}`,
+        { method: 'DELETE' }
+      );
+      if (!result.ok || !result.data) {
+        notify('error', 'Delete failed', result.error || 'Could not remove order record.');
+        return;
+      }
+      setAnalyticsData((prev) =>
+        prev ? { ...prev, customerOrders: result.data!.customerOrders } : prev
+      );
+      notify('success', 'Order removed', 'Customer order entry deleted from dashboard.');
+    },
+    [adminFetch, notify]
+  );
+
+  const handleResetAnalytics = useCallback(async () => {
+    const result = await adminFetch<{ analytics: AdminAnalyticsPayload['analytics'] }>(
+      '/api/admin/analytics/reset',
+      { method: 'POST' }
+    );
+    if (!result.ok || !result.data) {
+      notify('error', 'Reset failed', result.error || 'Could not reset analytics.');
+      return;
+    }
+    setAnalyticsData((prev) => (prev ? { ...prev, analytics: result.data!.analytics } : prev));
+    notify('success', 'Analytics reset', 'Visit and click counters have been reset to zero.');
+  }, [adminFetch, notify]);
+
   // Public Customer Review Creation (No Google Login Needed)
   const handleAddReview = useCallback(
     async (newReview: Omit<Review, 'id' | 'date' | 'verified'>) => {
@@ -576,6 +737,169 @@ export default function App() {
     setIsAdminDashboardOpen(true);
   };
 
+  // Main Admin ONLY: Customer Messages Inbox Actions
+  const handleMarkThreadRead = useCallback(
+    async (customerId: string) => {
+      const result = await adminFetch<{ thread: ChatThreadSummary }>(
+        `/api/admin/messages/${encodeURIComponent(customerId)}/read`,
+        { method: 'POST' }
+      );
+      if (result.ok && result.data?.thread) {
+        setAdminChatThreads((prev) => {
+          const updated = prev.map((t) =>
+            t.customerId === customerId ? result.data!.thread : t
+          );
+          setAdminUnreadMessages(updated.reduce((sum, t) => sum + (t.unreadByAdmin || 0), 0));
+          return updated;
+        });
+      }
+    },
+    [adminFetch]
+  );
+
+  const handleReplyCustomerMessage = useCallback(
+    async (customerId: string, text: string): Promise<boolean> => {
+      const result = await adminFetch<{ threads: ChatThreadSummary[] }>(
+        `/api/admin/messages/${encodeURIComponent(customerId)}/reply`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ text }),
+        }
+      );
+      if (!result.ok || !result.data) {
+        notify('error', 'Reply failed', result.error || 'Could not send reply.');
+        return false;
+      }
+      const nextThreads = result.data.threads || [];
+      setAdminChatThreads(nextThreads);
+      setAdminUnreadMessages(nextThreads.reduce((sum, t) => sum + (t.unreadByAdmin || 0), 0));
+      return true;
+    },
+    [adminFetch, notify]
+  );
+
+  const handleDeleteChatThread = useCallback(
+    async (customerId: string) => {
+      const result = await adminFetch<{ threads: ChatThreadSummary[] }>(
+        `/api/admin/messages/${encodeURIComponent(customerId)}`,
+        { method: 'DELETE' }
+      );
+      if (!result.ok || !result.data) {
+        notify('error', 'Delete failed', result.error || 'Could not delete conversation.');
+        return;
+      }
+      const nextThreads = result.data.threads || [];
+      setAdminChatThreads(nextThreads);
+      setAdminUnreadMessages(nextThreads.reduce((sum, t) => sum + (t.unreadByAdmin || 0), 0));
+      notify('success', 'Conversation deleted', 'Private chat history removed.');
+    },
+    [adminFetch, notify]
+  );
+
+  const handleDeleteCustomerAccount = useCallback(
+    async (customerId: string) => {
+      const result = await adminFetch<AdminCustomersPayload>(
+        `/api/admin/customers/${encodeURIComponent(customerId)}`,
+        { method: 'DELETE' }
+      );
+      if (!result.ok || !result.data) {
+        notify('error', 'Remove failed', result.error || 'Could not remove customer record.');
+        return;
+      }
+      setAdminCustomersData(result.data);
+      notify('success', 'Customer removed', 'Customer record deleted from Admin directory.');
+    },
+    [adminFetch, notify]
+  );
+
+  // Customer Account Handlers
+  const handleCustomerAuthSuccess = useCallback(
+    (token: string, profile: CustomerProfile) => {
+      setCustomerToken(token);
+      setCustomerProfile(profile);
+      setProfilePromptReason(null);
+      notify('success', `Welcome, ${profile.name}`, 'Your VYNOIR account is active.');
+      void fetchCustomerMe(token);
+      if (returnToChatAfterAuth) {
+        setReturnToChatAfterAuth(false);
+        setIsProfileOpen(false);
+        setIsChatOpen(true);
+      }
+    },
+    [fetchCustomerMe, notify, returnToChatAfterAuth]
+  );
+
+  const handleCustomerLogout = useCallback(async () => {
+    if (customerToken) {
+      await fetch('/api/customer/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${customerToken}` },
+      }).catch(() => undefined);
+    }
+    setCustomerToken(null);
+    setCustomerProfile(null);
+    setCustomerOrders([]);
+    setUnreadCustomerMessages(0);
+    setIsChatOpen(false);
+    notify('info', 'Signed out', 'You have been signed out of your VYNOIR account.');
+  }, [customerToken, notify]);
+
+  const handleCustomerSessionExpired = useCallback(() => {
+    setCustomerToken(null);
+    setCustomerProfile(null);
+    setCustomerOrders([]);
+    setUnreadCustomerMessages(0);
+    setIsChatOpen(false);
+    setProfilePromptReason('Your session expired. Please sign in again to continue chatting.');
+    setReturnToChatAfterAuth(true);
+    setIsProfileOpen(true);
+  }, []);
+
+  const handleCustomerOrderConfirmed = useCallback((order: CustomerOrderRecord) => {
+    setCustomerOrders((prev) => [order, ...prev.filter((o) => o.id !== order.id)]);
+  }, []);
+
+  // Bottom Navigation Bar Actions
+  const activeBottomTab: BottomNavTab = isCartOpen
+    ? 'cart'
+    : isChatOpen
+      ? 'messages'
+      : isProfileOpen
+        ? 'profile'
+        : 'home';
+
+  const handleBottomSelectHome = () => {
+    setIsCartOpen(false);
+    setIsChatOpen(false);
+    setIsProfileOpen(false);
+    setSelectedProduct(null);
+    setActiveLegalDoc(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBottomSelectMessages = () => {
+    setIsCartOpen(false);
+    setIsProfileOpen(false);
+    setIsChatOpen(true);
+  };
+
+  const handleBottomSelectCart = () => {
+    setIsChatOpen(false);
+    setIsProfileOpen(false);
+    setIsCartOpen(true);
+  };
+
+  const handleBottomSelectProfile = () => {
+    setIsCartOpen(false);
+    setIsChatOpen(false);
+    setProfilePromptReason(null);
+    setReturnToChatAfterAuth(false);
+    setIsProfileOpen(true);
+    if (customerToken) {
+      void fetchCustomerMe(customerToken);
+    }
+  };
+
   const handleAdminLogout = async () => {
     if (adminToken) {
       await fetch('/api/admin/logout', {
@@ -586,6 +910,10 @@ export default function App() {
     setAdminToken(null);
     setAdminSession(null);
     setSubAdmins([]);
+    setAnalyticsData(null);
+    setAdminChatThreads([]);
+    setAdminUnreadMessages(0);
+    setAdminCustomersData(null);
     setIsAdminDashboardOpen(false);
     notify('info', 'Signed out', 'You have been logged out of the Admin Dashboard.');
   };
@@ -609,8 +937,17 @@ export default function App() {
       {/* Opening Luxury VYNOIR Landing Reveal */}
       {showIntro && <LandingIntro onComplete={handleIntroComplete} />}
 
-      {/* Top Navigation Bar */}
-      <Navbar cartCount={cartCount} onOpenCart={() => setIsCartOpen(true)} />
+      {/* Top Navigation Bar with Left 3-Line Menu Drawer */}
+      <Navbar
+        cartCount={cartCount}
+        unreadMessages={unreadCustomerMessages}
+        customerProfile={customerProfile}
+        onSelectHome={handleBottomSelectHome}
+        onOpenCart={handleBottomSelectCart}
+        onOpenMessages={handleBottomSelectMessages}
+        onOpenProfile={handleBottomSelectProfile}
+        onOpenLegal={(doc) => setActiveLegalDoc(doc)}
+      />
 
       {/* Main Content */}
       <main>
@@ -658,7 +995,10 @@ export default function App() {
                     type="button"
                     role="tab"
                     aria-selected={isActive}
-                    onClick={() => setSelectedCategory(category)}
+                    onClick={() => {
+                      setSelectedCategory(category);
+                      trackAnalyticsEvent('category_click', { label: `Category: ${category}` });
+                    }}
                     className={`min-h-[38px] px-4 py-1.5 text-xs font-medium tracking-wider transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       isActive
                         ? 'bg-[#C9A45C] text-[#060607]'
@@ -718,7 +1058,14 @@ export default function App() {
                 <ProductCard
                   key={product.id}
                   product={product}
-                  onSelect={(p) => setSelectedProduct(p)}
+                  onSelect={(p) => {
+                    trackAnalyticsEvent('product_click', {
+                      label: p.name,
+                      productId: p.id,
+                      productName: p.name,
+                    });
+                    setSelectedProduct(p);
+                  }}
                   onAddToCart={(p) => handleAddToCart(p, 1)}
                 />
               ))}
@@ -780,10 +1127,55 @@ export default function App() {
         isOpen={isCartOpen}
         items={cart}
         settings={settings}
+        customerProfile={customerProfile}
+        customerToken={customerToken}
+        onOrderConfirmed={handleCustomerOrderConfirmed}
         onClose={() => setIsCartOpen(false)}
         onUpdateQuantity={handleUpdateCartQuantity}
         onRemoveItem={handleRemoveCartItem}
         onClearCart={handleClearCart}
+        onNotify={notify}
+      />
+
+      {/* Private Customer-to-Admin 1-on-1 Chat Modal */}
+      <CustomerChatModal
+        isOpen={isChatOpen}
+        customerProfile={customerProfile}
+        customerToken={customerToken}
+        onClose={() => setIsChatOpen(false)}
+        onRequestSignIn={() => {
+          setIsChatOpen(false);
+          setReturnToChatAfterAuth(true);
+          setProfilePromptReason(
+            'Sign in with Google or Email to open your private 1-on-1 chat with VYNOIR Admin.'
+          );
+          setIsProfileOpen(true);
+        }}
+        onClearUnread={() => setUnreadCustomerMessages(0)}
+        onSessionExpired={handleCustomerSessionExpired}
+        onNotify={notify}
+      />
+
+      {/* Customer Account Profile, Sign In & Sign Up Modal (Google + Email) */}
+      <CustomerProfileModal
+        isOpen={isProfileOpen}
+        customerProfile={customerProfile}
+        customerToken={customerToken}
+        orders={customerOrders}
+        unreadMessages={unreadCustomerMessages}
+        promptReason={profilePromptReason}
+        onClose={() => {
+          setIsProfileOpen(false);
+          setProfilePromptReason(null);
+          setReturnToChatAfterAuth(false);
+        }}
+        onAuthSuccess={handleCustomerAuthSuccess}
+        onProfileUpdated={(updated) => setCustomerProfile(updated)}
+        onLogout={handleCustomerLogout}
+        onOpenChat={() => {
+          setIsProfileOpen(false);
+          setIsChatOpen(true);
+        }}
         onNotify={notify}
       />
 
@@ -811,6 +1203,22 @@ export default function App() {
         subAdmins={subAdmins}
         settings={settings}
         adConfig={adConfig}
+        analyticsData={analyticsData}
+        loadingAnalytics={loadingAnalytics}
+        onRefreshAnalytics={fetchAdminAnalytics}
+        onDeleteCustomerOrder={handleDeleteCustomerOrder}
+        onResetAnalytics={handleResetAnalytics}
+        chatThreads={adminChatThreads}
+        totalUnreadMessages={adminUnreadMessages}
+        loadingMessages={loadingAdminMessages}
+        onRefreshMessages={fetchAdminMessages}
+        onMarkThreadRead={handleMarkThreadRead}
+        onReplyCustomerMessage={handleReplyCustomerMessage}
+        onDeleteChatThread={handleDeleteChatThread}
+        customersData={adminCustomersData}
+        loadingCustomers={loadingAdminCustomers}
+        onRefreshCustomers={fetchAdminCustomers}
+        onDeleteCustomer={handleDeleteCustomerAccount}
         onClose={() => setIsAdminDashboardOpen(false)}
         onLogout={handleAdminLogout}
         onAddProduct={handleAddProduct}
@@ -823,6 +1231,18 @@ export default function App() {
         onUpdateAdConfig={handleUpdateAdConfig}
         onChangeAdminKey={handleChangeAdminKey}
         onNotify={notify}
+      />
+
+      {/* Fixed Bottom 4-Tab Navigation Bar (Home · Messages · Cart · Profile) */}
+      <BottomNavBar
+        activeTab={activeBottomTab}
+        cartCount={cartCount}
+        unreadMessages={unreadCustomerMessages}
+        customerProfile={customerProfile}
+        onSelectHome={handleBottomSelectHome}
+        onSelectMessages={handleBottomSelectMessages}
+        onSelectCart={handleBottomSelectCart}
+        onSelectProfile={handleBottomSelectProfile}
       />
 
       {/* Floating Direct WhatsApp Icon Button */}

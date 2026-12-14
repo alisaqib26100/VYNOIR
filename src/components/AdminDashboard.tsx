@@ -1,5 +1,6 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import {
+  BarChart3,
   Check,
   Cloud,
   Copy,
@@ -9,6 +10,7 @@ import {
   KeyRound,
   LogOut,
   Megaphone,
+  MessageSquare,
   Package,
   Pencil,
   Plus,
@@ -17,13 +19,26 @@ import {
   Tag,
   Trash2,
   Upload,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { formatPKR, VYNOIR_BOTTLE_PATH, VYNOIR_LOGO_PATH } from '../data/defaults';
-import { AdConfig, AdminSession, Product, StoreSettings, SubAdmin } from '../types';
+import {
+  AdConfig,
+  AdminAnalyticsPayload,
+  AdminCustomersPayload,
+  AdminSession,
+  ChatThreadSummary,
+  Product,
+  StoreSettings,
+  SubAdmin,
+} from '../types';
 import { AdminAdsPanel } from './AdminAdsPanel';
+import { AdminAnalyticsPanel } from './AdminAnalyticsPanel';
+import { AdminCustomersPanel } from './AdminCustomersPanel';
+import { AdminMessagesPanel } from './AdminMessagesPanel';
 import { ProductImage } from './ProductImage';
 import { WhatsAppIcon } from './WhatsAppIcon';
 
@@ -34,6 +49,22 @@ interface AdminDashboardProps {
   subAdmins: SubAdmin[];
   settings: StoreSettings;
   adConfig: AdConfig;
+  analyticsData: AdminAnalyticsPayload | null;
+  loadingAnalytics: boolean;
+  onRefreshAnalytics: () => Promise<void> | void;
+  onDeleteCustomerOrder: (orderId: string) => Promise<void> | void;
+  onResetAnalytics: () => Promise<void> | void;
+  chatThreads: ChatThreadSummary[];
+  totalUnreadMessages: number;
+  loadingMessages: boolean;
+  onRefreshMessages: () => Promise<void> | void;
+  onMarkThreadRead: (customerId: string) => Promise<void> | void;
+  onReplyCustomerMessage: (customerId: string, text: string) => Promise<boolean>;
+  onDeleteChatThread: (customerId: string) => Promise<void> | void;
+  customersData: AdminCustomersPayload | null;
+  loadingCustomers: boolean;
+  onRefreshCustomers: () => Promise<void> | void;
+  onDeleteCustomer: (customerId: string) => Promise<void> | void;
   onClose: () => void;
   onLogout: () => void;
   onAddProduct: (product: Omit<Product, 'id' | 'createdAt'>) => Promise<void> | void;
@@ -48,7 +79,7 @@ interface AdminDashboardProps {
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
-type AdminTab = 'products' | 'ads' | 'subadmins' | 'security';
+type AdminTab = 'products' | 'customers' | 'messages' | 'analytics' | 'ads' | 'subadmins' | 'security';
 
 const PRESET_CATEGORIES = ['Oud', 'Oriental', 'Amber', 'Fresh', 'Woody', 'Floral', 'Limited'];
 const PRESET_SIZES = ['30 ml', '50 ml', '100 ml', '150 ml'];
@@ -60,6 +91,22 @@ export function AdminDashboard({
   subAdmins,
   settings,
   adConfig,
+  analyticsData,
+  loadingAnalytics,
+  onRefreshAnalytics,
+  onDeleteCustomerOrder,
+  onResetAnalytics,
+  chatThreads,
+  totalUnreadMessages,
+  loadingMessages,
+  onRefreshMessages,
+  onMarkThreadRead,
+  onReplyCustomerMessage,
+  onDeleteChatThread,
+  customersData,
+  loadingCustomers,
+  onRefreshCustomers,
+  onDeleteCustomer,
   onClose,
   onLogout,
   onAddProduct,
@@ -491,6 +538,67 @@ export function AdminDashboard({
                 <>
                   <button
                     type="button"
+                    onClick={() => {
+                      setActiveTab('customers');
+                      void onRefreshCustomers();
+                    }}
+                    className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeTab === 'customers'
+                        ? 'bg-[#C9A45C] text-[#060607]'
+                        : 'text-[#9D968B] hover:text-[#F5F1E8]'
+                    }`}
+                  >
+                    <UserCheck className="h-3.5 w-3.5" />
+                    <span>Customers ({customersData?.totalCustomers ?? 0})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('messages');
+                      void onRefreshMessages();
+                    }}
+                    className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeTab === 'messages'
+                        ? 'bg-[#C9A45C] text-[#060607]'
+                        : 'text-[#9D968B] hover:text-[#F5F1E8]'
+                    }`}
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    <span>Messages ({chatThreads.length})</span>
+                    {totalUnreadMessages > 0 && (
+                      <span
+                        className={`px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                          activeTab === 'messages'
+                            ? 'bg-[#060607] text-[#C9A45C]'
+                            : 'bg-[#C9A45C] text-[#060607]'
+                        }`}
+                      >
+                        {totalUnreadMessages}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('analytics');
+                      void onRefreshAnalytics();
+                    }}
+                    className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      activeTab === 'analytics'
+                        ? 'bg-[#C9A45C] text-[#060607]'
+                        : 'text-[#9D968B] hover:text-[#F5F1E8]'
+                    }`}
+                  >
+                    <BarChart3 className="h-3.5 w-3.5" />
+                    <span>
+                      Visits &amp; Clicks ({analyticsData?.analytics.totalVisits ?? 0})
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setActiveTab('ads')}
                     className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       activeTab === 'ads'
@@ -905,6 +1013,39 @@ export function AdminDashboard({
                     )}
                   </div>
                 </div>
+              )}
+
+              {/* TAB: REGISTERED & LOGGED-IN CUSTOMERS (MAIN ADMIN ONLY) */}
+              {activeTab === 'customers' && isMainAdmin && (
+                <AdminCustomersPanel
+                  data={customersData}
+                  loading={loadingCustomers}
+                  onRefresh={onRefreshCustomers}
+                  onDeleteCustomer={onDeleteCustomer}
+                />
+              )}
+
+              {/* TAB: PRIVATE CUSTOMER MESSAGES (MAIN ADMIN ONLY) */}
+              {activeTab === 'messages' && isMainAdmin && (
+                <AdminMessagesPanel
+                  threads={chatThreads}
+                  loading={loadingMessages}
+                  onRefresh={onRefreshMessages}
+                  onMarkThreadRead={onMarkThreadRead}
+                  onReplyMessage={onReplyCustomerMessage}
+                  onDeleteThread={onDeleteChatThread}
+                />
+              )}
+
+              {/* TAB: VISITS, CLICKS & CUSTOMER ORDERS (MAIN ADMIN ONLY) */}
+              {activeTab === 'analytics' && isMainAdmin && (
+                <AdminAnalyticsPanel
+                  data={analyticsData}
+                  loading={loadingAnalytics}
+                  onRefresh={onRefreshAnalytics}
+                  onDeleteOrder={onDeleteCustomerOrder}
+                  onResetAnalytics={onResetAnalytics}
+                />
               )}
 
               {/* TAB 2: ADS & ADSENSE (MAIN ADMIN ONLY) */}

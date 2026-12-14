@@ -1,110 +1,74 @@
 import { FormEvent, useEffect, useState } from 'react';
 import {
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signInWithRedirect,
-  signOut,
-} from 'firebase/auth';
-import {
   Eye,
   EyeOff,
+  KeyRound,
   Loader2,
   Lock,
-  Mail,
   ShieldCheck,
   User,
   X,
 } from 'lucide-react';
 import { VYNOIR_LOGO_PATH } from '../data/defaults';
-import {
-  ADMIN_REDIRECT_PENDING_KEY,
-  auth,
-  FIREBASE_AUTH_DOMAIN,
-  googleProvider,
-  isMainAdminEmail,
-  isMobileDevice,
-} from '../firebase';
 import { AdminSession } from '../types';
 
 interface AdminLoginModalProps {
   initialMode?: 'main' | 'sub';
-  externalError?: string;
-  loggedInUid?: string | null;
-  lastAttemptedUid?: string | null;
-  onClearExternalError?: () => void;
   onClose: () => void;
-  onSubAdminLoginSuccess: (token: string, session: AdminSession) => void;
+  onLoginSuccess: (token: string, session: AdminSession) => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
-const NOT_SUPER_ADMIN_MSG = 'UID Mismatch — Ye Gmail Super Admin nahi hai';
-
-function mapFirebaseAuthError(err: unknown): string {
-  const code =
-    typeof err === 'object' && err !== null && 'code' in err
-      ? String((err as { code?: unknown }).code || '')
-      : '';
-  switch (code) {
-    case 'auth/popup-closed-by-user':
-      return 'Google login window band ho gayi. Dobara try karein.';
-    case 'auth/popup-blocked':
-      return 'Browser ne popup block kar diya. Redirect login try kar rahe hain...';
-    case 'auth/unauthorized-domain':
-      return 'Ye domain Firebase Console ke Authorized domains me add nahi hai.';
-    case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in Firebase Console me enable nahi hai. Upar "Sign in with Google" use karein.';
-    case 'auth/invalid-credential':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-      return 'Firebase email ya password ghalat hai. Dobara check karein.';
-    case 'auth/too-many-requests':
-      return 'Bohot zyada attempts ho gayin. 1 minute baad dobara try karein.';
-    default:
-      return err instanceof Error && err.message
-        ? err.message
-        : 'Firebase login fail ho gaya. Dobara try karein.';
-  }
-}
-
-/**
- * Pure Admin Security Gate UI.
- * IMPORTANT: Does ZERO Firebase UID verification or onAuthStateChanged listening.
- * All Firebase auth verification happens in ONE single place (App.tsx).
- */
 export function AdminLoginModal({
   initialMode = 'main',
-  externalError = '',
-  loggedInUid = null,
-  lastAttemptedUid = null,
-  onClearExternalError,
   onClose,
-  onSubAdminLoginSuccess,
+  onLoginSuccess,
   onNotify,
 }: AdminLoginModalProps) {
   const [loginMode, setLoginMode] = useState<'main' | 'sub'>(initialMode);
 
-  // Super Admin Firebase Email & Password State
-  const [firebaseEmail, setFirebaseEmail] = useState('');
-  const [firebasePassword, setFirebasePassword] = useState('');
-  const [showFirebasePassword, setShowFirebasePassword] = useState(false);
+  // Main Admin Key State
+  const [checkingStatus, setCheckingStatus] = useState(true);
+  const [adminKeyConfigured, setAdminKeyConfigured] = useState(true);
+  const [adminKey, setAdminKey] = useState('');
+  const [confirmAdminKey, setConfirmAdminKey] = useState('');
+  const [showAdminKey, setShowAdminKey] = useState(false);
 
-  // Sub-Admin Username + Password State (ZERO Firebase Auth)
+  // Sub-Admin Username + Password State
   const [subUsername, setSubUsername] = useState('');
   const [subPassword, setSubPassword] = useState('');
   const [showSubPassword, setShowSubPassword] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
-  const [submittingGoogle, setSubmittingGoogle] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
-
-  const displayError = errorMessage || externalError;
-  const debugUid = loggedInUid || auth.currentUser?.uid || lastAttemptedUid || null;
-  const currentDomain =
-    typeof window !== 'undefined' ? window.location.hostname : 'unknown';
 
   useEffect(() => {
     setLoginMode(initialMode);
   }, [initialMode]);
+
+  useEffect(() => {
+    let active = true;
+    const loadStatus = async () => {
+      try {
+        const res = await fetch('/api/admin/status', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => ({}))) as {
+          adminKeyConfigured?: boolean;
+        };
+        if (active && typeof data.adminKeyConfigured === 'boolean') {
+          setAdminKeyConfigured(data.adminKeyConfigured);
+        }
+      } catch {
+        // Default to standard Admin Key login input
+      } finally {
+        if (active) setCheckingStatus(false);
+      }
+    };
+    void loadStatus();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -114,82 +78,65 @@ export function AdminLoginModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
 
-  const handleGoogleSuperAdminLogin = async () => {
-    setErrorMessage('');
-    onClearExternalError?.();
-    setSubmittingGoogle(true);
-
-    try {
-      // Clear any non-admin cached Firebase user before prompting Google login
-      if (auth.currentUser && !isMainAdminEmail(auth.currentUser.email)) {
-        await signOut(auth).catch(() => undefined);
-      }
-
-      // On mobile devices, always use signInWithRedirect so popups never get blocked
-      if (isMobileDevice()) {
-        try {
-          window.sessionStorage.setItem(ADMIN_REDIRECT_PENDING_KEY, '1');
-        } catch {
-          // Ignore storage restrictions
-        }
-        await signInWithRedirect(auth, googleProvider);
-        return;
-      }
-
-      // On desktop, use signInWithPopup with redirect fallback if popup is blocked.
-      // App.tsx's SINGLE onAuthStateChanged listener handles UID verification & dashboard switch.
-      try {
-        await signInWithPopup(auth, googleProvider);
-      } catch (popupErr) {
-        const code =
-          typeof popupErr === 'object' && popupErr !== null && 'code' in popupErr
-            ? String((popupErr as { code?: unknown }).code || '')
-            : '';
-        if (code === 'auth/popup-blocked') {
-          try {
-            window.sessionStorage.setItem(ADMIN_REDIRECT_PENDING_KEY, '1');
-          } catch {
-            // Ignore storage restrictions
-          }
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        }
-        throw popupErr;
-      }
-    } catch (err) {
-      const msg = mapFirebaseAuthError(err);
-      setErrorMessage(msg);
-      onNotify('error', 'Firebase Google login failed', msg);
-    } finally {
-      setSubmittingGoogle(false);
-    }
-  };
-
-  const handleEmailSuperAdminSubmit = async (e: FormEvent) => {
+  const handleMainAdminSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
-    onClearExternalError?.();
 
-    const cleanEmail = firebaseEmail.trim();
-    if (!cleanEmail || !firebasePassword) {
-      setErrorMessage('Apna Firebase Admin Email aur Password darj karein.');
+    const cleanKey = adminKey.trim();
+    if (cleanKey.length < 4) {
+      setErrorMessage('Admin Key kam az kam 4 characters ka hona chahiye.');
       return;
     }
 
-    if (!isMainAdminEmail(cleanEmail)) {
-      setErrorMessage(NOT_SUPER_ADMIN_MSG);
-      onNotify('error', 'UID Mismatch', NOT_SUPER_ADMIN_MSG);
+    if (!adminKeyConfigured && cleanKey !== confirmAdminKey.trim()) {
+      setErrorMessage('Dono Admin Keys match nahi kar rahin. Dobara check karein.');
       return;
     }
 
     setSubmitting(true);
     try {
-      // App.tsx's SINGLE onAuthStateChanged listener verifies UID and switches to Dashboard
-      await signInWithEmailAndPassword(auth, cleanEmail, firebasePassword);
-    } catch (err) {
-      const msg = mapFirebaseAuthError(err);
-      setErrorMessage(msg);
-      onNotify('error', 'Firebase login failed', msg);
+      const endpoint = adminKeyConfigured ? '/api/admin/login' : '/api/admin/claim-key';
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ adminKey: cleanKey }),
+      });
+
+      const contentType = response.headers.get('content-type') || '';
+      const isJson = contentType.includes('application/json');
+      const payload = isJson
+        ? ((await response.json().catch(() => ({}))) as {
+            token?: string;
+            session?: AdminSession;
+            error?: string;
+            needsSetup?: boolean;
+          })
+        : {};
+
+      if (payload.needsSetup) {
+        setAdminKeyConfigured(false);
+        setErrorMessage(payload.error || 'Pehle apni Main Admin Key set karein.');
+        return;
+      }
+
+      if (!response.ok || !payload.token || !payload.session) {
+        const msg =
+          payload.error ||
+          (!isJson || response.status === 404 || response.status === 405
+            ? `Admin API route not available (HTTP ${response.status}).`
+            : 'Admin Key ghalat hai. Dobara check karein.');
+        setErrorMessage(msg);
+        return;
+      }
+
+      onLoginSuccess(payload.token, payload.session);
+      onNotify(
+        'success',
+        adminKeyConfigured ? 'Main Admin Unlocked' : 'Main Admin Key Saved',
+        'Admin Dashboard open ho gaya hai.'
+      );
+    } catch {
+      setErrorMessage('Server se connection nahi ho saka. Dobara try karein.');
     } finally {
       setSubmitting(false);
     }
@@ -198,9 +145,8 @@ export function AdminLoginModal({
   const handleSubAdminSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
-    onClearExternalError?.();
 
-    const cleanUsername = subUsername.trim();
+    const cleanUsername = subUsername.trim().toLowerCase();
     if (!cleanUsername || !subPassword) {
       setErrorMessage('Please enter both your Sub-Admin Username and Password.');
       return;
@@ -231,21 +177,20 @@ export function AdminLoginModal({
         const msg =
           payload.error ||
           (!isJson || response.status === 404 || response.status === 405
-            ? `Admin API route not available on this host (HTTP ${response.status}).`
+            ? `Admin API route not available (HTTP ${response.status}).`
             : 'Invalid Sub-Admin username or password.');
         setErrorMessage(msg);
-        onNotify('error', 'Sub-Admin login failed', msg);
         return;
       }
 
-      onSubAdminLoginSuccess(payload.token, payload.session);
+      onLoginSuccess(payload.token, payload.session);
       onNotify(
         'success',
         `Signed in as ${payload.session.label || payload.session.username}`,
-        'Access granted according to permissions assigned by Super Admin.'
+        'Access granted according to permissions assigned by Main Admin.'
       );
     } catch {
-      setErrorMessage('Could not reach server. Please check your connection and try again.');
+      setErrorMessage('Server se connection nahi ho saka. Dobara try karein.');
     } finally {
       setSubmitting(false);
     }
@@ -285,12 +230,12 @@ export function AdminLoginModal({
               id="admin-login-title"
               className="font-serif text-2xl font-medium text-[#F5F1E8]"
             >
-              Admin Security Gate
+              Admin Access
             </h2>
             <p className="text-xs text-[#9D968B]">
               {loginMode === 'main'
-                ? 'Super Admin · Firebase UID Verified Only'
-                : 'Sub-Admin · Username & Password (No Firebase Needed)'}
+                ? 'Main Admin · Admin Key Login'
+                : 'Sub-Admin · Username & Password'}
             </p>
           </div>
         </div>
@@ -302,7 +247,6 @@ export function AdminLoginModal({
             onClick={() => {
               setLoginMode('main');
               setErrorMessage('');
-              onClearExternalError?.();
             }}
             className={`inline-flex min-h-[38px] items-center justify-center gap-2 text-xs font-medium transition-colors cursor-pointer ${
               loginMode === 'main'
@@ -311,14 +255,13 @@ export function AdminLoginModal({
             }`}
           >
             <ShieldCheck className="h-3.5 w-3.5" />
-            <span>Super Admin</span>
+            <span>Main Admin</span>
           </button>
           <button
             type="button"
             onClick={() => {
               setLoginMode('sub');
               setErrorMessage('');
-              onClearExternalError?.();
             }}
             className={`inline-flex min-h-[38px] items-center justify-center gap-2 text-xs font-medium transition-colors cursor-pointer ${
               loginMode === 'sub'
@@ -332,108 +275,59 @@ export function AdminLoginModal({
         </div>
 
         {loginMode === 'main' ? (
-          <div className="mt-5 space-y-4">
-            <div className="flex items-start gap-3 border border-[#1E1C17] bg-[#101014] p-3.5 text-xs leading-relaxed text-[#CFC8BC]">
-              <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#C9A45C]" />
-              <p>
-                Main Admin access sirf owner ke{' '}
-                <strong className="text-[#F5F1E8]">Firebase UID</strong> ke liye locked hai.
-                Google ya Firebase Email se sign in karein.
-              </p>
+          checkingStatus ? (
+            <div className="mt-8 flex items-center justify-center gap-2.5 py-8 text-xs text-[#9D968B]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#C9A45C]" />
+              <span>Loading Admin Gate...</span>
             </div>
-
-            {displayError && (
-              <div
-                role="alert"
-                className="border border-rose-500/50 bg-rose-500/12 px-3.5 py-3 text-xs font-medium leading-relaxed text-rose-200"
-              >
-                {displayError}
-              </div>
-            )}
-
-            {/* Primary: Google Firebase Sign-In */}
-            <button
-              type="button"
-              disabled={submittingGoogle || submitting}
-              onClick={() => void handleGoogleSuperAdminLogin()}
-              className="inline-flex min-h-[48px] w-full items-center justify-center gap-3 bg-[#C9A45C] px-5 py-3 text-sm font-semibold tracking-wide text-[#060607] transition-colors hover:bg-[#E2C587] disabled:opacity-60 cursor-pointer"
-            >
-              {submittingGoogle ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Opening Google Sign-In...</span>
-                </>
-              ) : (
-                <>
-                  <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="currentColor"
-                      d="M21.35 11.1h-9.18v2.92h5.27c-.23 1.48-1.73 4.34-5.27 4.34-3.17 0-5.76-2.62-5.76-5.86s2.59-5.86 5.76-5.86c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.79 4.1 14.69 3.2 12.17 3.2 7.1 3.2 3 7.3 3 12.5s4.1 9.3 9.17 9.3c5.29 0 8.8-3.72 8.8-8.96 0-.6-.06-1.06-.14-1.74z"
-                    />
-                  </svg>
-                  <span>Sign in with Google (Firebase)</span>
-                </>
-              )}
-            </button>
-
-            {/* Divider */}
-            <div className="relative flex items-center py-1">
-              <div className="flex-1 border-t border-[#1F1D18]" />
-              <span className="px-3 text-[11px] uppercase tracking-widest text-[#7D776D]">
-                Or Firebase Email
-              </span>
-              <div className="flex-1 border-t border-[#1F1D18]" />
-            </div>
-
-            {/* Secondary: Firebase Email & Password Sign-In */}
-            <form onSubmit={handleEmailSuperAdminSubmit} className="space-y-3.5">
-              <div>
-                <label
-                  htmlFor="super-admin-email"
-                  className="block text-xs font-medium text-[#CFC8BC]"
-                >
-                  Super Admin Firebase Email
-                </label>
-                <div className="relative mt-1.5">
-                  <Mail className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#6D685F]" />
-                  <input
-                    id="super-admin-email"
-                    type="email"
-                    required
-                    autoComplete="email"
-                    value={firebaseEmail}
-                    onChange={(e) => setFirebaseEmail(e.target.value)}
-                    placeholder="owner@email.com"
-                    className="min-h-[44px] w-full border border-[#26231D] bg-[#08080A] py-2.5 pr-3.5 pl-10 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
-                  />
-                </div>
+          ) : (
+            <form onSubmit={handleMainAdminSubmit} className="mt-5 space-y-4">
+              <div className="flex items-start gap-3 border border-[#1E1C17] bg-[#101014] p-3.5 text-xs leading-relaxed text-[#CFC8BC]">
+                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#C9A45C]" />
+                <p>
+                  {adminKeyConfigured ? (
+                    <>
+                      Apni <strong className="text-[#F5F1E8]">Main Admin Key</strong> enter
+                      karein aur seedha Admin Dashboard open karein.
+                    </>
+                  ) : (
+                    <>
+                      <strong className="text-[#F5F1E8]">One-Time Setup:</strong> Apni Main Admin
+                      Key ek dafa set karein. Uske baad har device pe wahi Admin Key chalegi.
+                    </>
+                  )}
+                </p>
               </div>
 
               <div>
                 <label
-                  htmlFor="super-admin-password"
+                  htmlFor="main-admin-key"
                   className="block text-xs font-medium text-[#CFC8BC]"
                 >
-                  Firebase Password
+                  {adminKeyConfigured ? 'Main Admin Key *' : 'Set Main Admin Key *'}
                 </label>
                 <div className="relative mt-1.5">
+                  <KeyRound className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#6D685F]" />
                   <input
-                    id="super-admin-password"
-                    type={showFirebasePassword ? 'text' : 'password'}
+                    id="main-admin-key"
+                    type={showAdminKey ? 'text' : 'password'}
                     required
+                    autoFocus
                     autoComplete="current-password"
-                    value={firebasePassword}
-                    onChange={(e) => setFirebasePassword(e.target.value)}
-                    placeholder="Enter Firebase password"
-                    className="min-h-[44px] w-full border border-[#26231D] bg-[#08080A] py-2.5 pr-11 pl-3.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                    value={adminKey}
+                    onChange={(e) => setAdminKey(e.target.value)}
+                    placeholder={
+                      adminKeyConfigured ? 'Enter Main Admin Key' : 'Choose your Admin Key'
+                    }
+                    className="min-h-[46px] w-full border border-[#26231D] bg-[#08080A] py-2.5 pr-11 pl-10 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
                   />
                   <button
                     type="button"
-                    onClick={() => setShowFirebasePassword((prev) => !prev)}
-                    aria-label={showFirebasePassword ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowAdminKey((prev) => !prev)}
+                    aria-label={showAdminKey ? 'Hide Admin Key' : 'Show Admin Key'}
                     className="absolute top-1/2 right-2.5 -translate-y-1/2 p-1.5 text-[#9D968B] hover:text-[#F5F1E8] cursor-pointer"
                   >
-                    {showFirebasePassword ? (
+                    {showAdminKey ? (
                       <EyeOff className="h-4 w-4" />
                     ) : (
                       <Eye className="h-4 w-4" />
@@ -442,35 +336,65 @@ export function AdminLoginModal({
                 </div>
               </div>
 
+              {!adminKeyConfigured && (
+                <div>
+                  <label
+                    htmlFor="confirm-main-admin-key"
+                    className="block text-xs font-medium text-[#CFC8BC]"
+                  >
+                    Confirm Main Admin Key *
+                  </label>
+                  <input
+                    id="confirm-main-admin-key"
+                    type={showAdminKey ? 'text' : 'password'}
+                    required
+                    value={confirmAdminKey}
+                    onChange={(e) => setConfirmAdminKey(e.target.value)}
+                    placeholder="Re-enter your Admin Key"
+                    className="mt-1.5 min-h-[46px] w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="border border-rose-500/45 bg-rose-500/12 px-3.5 py-2.5 text-xs font-medium leading-relaxed text-rose-200"
+                >
+                  {errorMessage}
+                </div>
+              )}
+
               <button
                 type="submit"
-                disabled={submitting || submittingGoogle}
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 border border-[#C9A45C]/65 bg-[#C9A45C]/12 px-5 py-2.5 text-xs font-semibold tracking-wider text-[#E2C587] transition-colors hover:bg-[#C9A45C] hover:text-[#060607] disabled:opacity-60 cursor-pointer"
+                disabled={submitting}
+                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2.5 bg-[#C9A45C] px-5 py-3 text-sm font-semibold tracking-wide text-[#060607] transition-colors hover:bg-[#E2C587] disabled:opacity-60 cursor-pointer"
               >
                 {submitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Signing in...</span>
+                    <span>{adminKeyConfigured ? 'Unlocking...' : 'Saving Admin Key...'}</span>
                   </>
                 ) : (
                   <>
                     <ShieldCheck className="h-4 w-4" />
-                    <span>Sign in with Firebase Email</span>
+                    <span>
+                      {adminKeyConfigured
+                        ? 'Unlock Admin Dashboard'
+                        : 'Save Admin Key & Open Dashboard'}
+                    </span>
                   </>
                 )}
               </button>
             </form>
-          </div>
+          )
         ) : (
           <form onSubmit={handleSubAdminSubmit} className="mt-5 space-y-4">
             <div className="flex items-start gap-3 border border-[#1E1C17] bg-[#101014] p-3.5 text-xs leading-relaxed text-[#CFC8BC]">
               <User className="mt-0.5 h-4 w-4 shrink-0 text-[#C9A45C]" />
               <p>
-                <strong className="text-[#F5F1E8]">
-                  No Firebase or Google account required.
-                </strong>{' '}
-                Sign in from any device with the Username &amp; Password created by Super Admin.
-                Passwords are verified securely via salted cryptographic hashes.
+                Sign in with the Sub-Admin <strong className="text-[#F5F1E8]">Username</strong>{' '}
+                and <strong className="text-[#F5F1E8]">Password</strong> created by the Main Admin.
               </p>
             </div>
 
@@ -489,7 +413,7 @@ export function AdminLoginModal({
                 autoComplete="username"
                 value={subUsername}
                 onChange={(e) => setSubUsername(e.target.value)}
-                placeholder="e.g. lahore_manager"
+                placeholder="e.g. saim"
                 className="mt-1.5 min-h-[46px] w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
               />
             </div>
@@ -527,12 +451,12 @@ export function AdminLoginModal({
               </div>
             </div>
 
-            {displayError && (
+            {errorMessage && (
               <div
                 role="alert"
                 className="border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-rose-300"
               >
-                {displayError}
+                {errorMessage}
               </div>
             )}
 
@@ -555,35 +479,6 @@ export function AdminLoginModal({
             </button>
           </form>
         )}
-
-        {/* Compact Auth Debug Box */}
-        <div className="mt-5 border border-[#24211B] bg-[#070709] p-3 font-mono text-[11px] leading-relaxed text-[#9D968B]">
-          <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-widest text-[#C9A45C]">
-            Auth Debug Info
-          </p>
-          <div className="space-y-1 break-all">
-            <p>
-              <span className="text-[#7D776D]">Current Domain:</span>{' '}
-              <span className="text-[#F5F1E8]">{currentDomain}</span>
-            </p>
-            <p>
-              <span className="text-[#7D776D]">Firebase AuthDomain:</span>{' '}
-              <span className="text-[#F5F1E8]">{FIREBASE_AUTH_DOMAIN}</span>
-            </p>
-            <p>
-              <span className="text-[#7D776D]">Logged in UID:</span>{' '}
-              <span className={debugUid ? 'text-[#E2C587]' : 'text-[#9D968B]'}>
-                {debugUid || 'No User'}
-              </span>
-            </p>
-            <p>
-              <span className="text-[#7D776D]">Login Error:</span>{' '}
-              <span className={displayError ? 'text-rose-300' : 'text-emerald-400'}>
-                {displayError || 'None'}
-              </span>
-            </p>
-          </div>
-        </div>
       </div>
     </div>
   );

@@ -93,6 +93,7 @@ interface AdminDashboardProps {
   onDeleteSubAdmin: (subAdminId: string) => Promise<void> | void;
   onUpdateSettings: (settings: StoreSettings) => Promise<void> | void;
   onUpdateAdConfig: (adConfig: AdConfig) => Promise<void> | void;
+  onChangeAdminKey: (currentKey: string, newKey: string) => Promise<boolean>;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -174,6 +175,7 @@ export function AdminDashboard({
   onDeleteSubAdmin,
   onUpdateSettings,
   onUpdateAdConfig,
+  onChangeAdminKey,
   onNotify,
 }: AdminDashboardProps) {
   const isMainAdmin = session?.role === 'main';
@@ -218,6 +220,12 @@ export function AdminDashboard({
   const [emailInput, setEmailInput] = useState(settings.email);
   const [cityInput, setCityInput] = useState(settings.city);
   const [savingSettings, setSavingSettings] = useState(false);
+
+  // Change Main Admin Key State
+  const [currentKeyInput, setCurrentKeyInput] = useState('');
+  const [newKeyInput, setNewKeyInput] = useState('');
+  const [confirmNewKeyInput, setConfirmNewKeyInput] = useState('');
+  const [changingAdminKey, setChangingAdminKey] = useState(false);
 
   // Sub-Admin Creation State (Username, Hashed Password, Permissions, Active/Inactive — NO Firebase Auth)
   const [newSubUsername, setNewSubUsername] = useState('');
@@ -567,7 +575,7 @@ export function AdminDashboard({
                   </h2>
                   <p className="text-xs text-[#9D968B]">
                     {isMainAdmin
-                      ? `Super Admin · Firebase UID Verified (${session.firebaseUid?.slice(0, 10) || 'Protected'}…) · Full Access`
+                      ? 'Main Admin · Admin Key Verified · Full Access'
                       : `Sub-Admin (${session.label || session.username} · @${session.username}) · Permission-Scoped Access`}
                   </p>
                 </div>
@@ -1304,8 +1312,7 @@ export function AdminDashboard({
                           Administrator Accounts
                         </h3>
                         <p className="mt-0.5 text-xs text-[#9D968B]">
-                          Toggle Active/Inactive status or edit permissions live — updates Firestore{' '}
-                          <code className="text-[#E2C587]">subAdmins</code> instantly.
+                          Toggle Active/Inactive status or edit permissions live for every Sub-Admin.
                         </p>
                       </div>
 
@@ -1313,17 +1320,14 @@ export function AdminDashboard({
                         <div className="flex flex-wrap items-center justify-between gap-4 bg-[#111115]/60 px-6 py-4">
                           <div className="min-w-0">
                             <p className="text-sm font-semibold text-[#E2C587]">
-                              Super Administrator (Owner)
+                              Main Administrator (Owner)
                             </p>
                             <p className="mt-0.5 text-xs text-[#9D968B]">
-                              Firebase Auth Verified · UID:{' '}
-                              <span className="font-mono text-[#CFC8BC]">
-                                {session.firebaseUid || 'Protected'}
-                              </span>
+                              Protected with Main Admin Key · Full Store &amp; Team Access
                             </p>
                           </div>
                           <span className="border border-[#C9A45C]/40 bg-[#C9A45C]/10 px-2.5 py-1 text-[11px] font-medium text-[#E2C587]">
-                            FIREBASE UID LOCKED
+                            ADMIN KEY PROTECTED
                           </span>
                         </div>
 
@@ -1632,60 +1636,106 @@ export function AdminDashboard({
                     </button>
                   </div>
                 </form>
-                <div className="mx-auto mt-6 max-w-2xl border border-[#26221A] bg-[#0D0D10] p-6">
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const cur = currentKeyInput.trim();
+                    const next = newKeyInput.trim();
+                    if (!cur || next.length < 4) {
+                      onNotify('error', 'Invalid Admin Key', 'New Admin Key kam az kam 4 characters ka hona chahiye.');
+                      return;
+                    }
+                    if (next !== confirmNewKeyInput.trim()) {
+                      onNotify('error', 'Key Mismatch', 'New Admin Key aur Confirm Key match nahi kar rahin.');
+                      return;
+                    }
+                    setChangingAdminKey(true);
+                    try {
+                      const ok = await onChangeAdminKey(cur, next);
+                      if (ok) {
+                        setCurrentKeyInput('');
+                        setNewKeyInput('');
+                        setConfirmNewKeyInput('');
+                      }
+                    } finally {
+                      setChangingAdminKey(false);
+                    }
+                  }}
+                  className="mx-auto mt-6 max-w-2xl border border-[#26221A] bg-[#0D0D10] p-6"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5">
                       <ShieldCheck className="h-5 w-5 text-[#C9A45C]" />
                       <h3 className="font-serif text-xl font-medium text-[#F5F1E8]">
-                        Super Admin Firebase Security Status
+                        Main Admin Key Security
                       </h3>
                     </div>
                     <span className="border border-emerald-500/45 bg-emerald-500/12 px-2.5 py-1 text-[10px] font-semibold tracking-wider text-emerald-300">
-                      FIREBASE UID ENFORCED
+                      ADMIN KEY PROTECTED
                     </span>
                   </div>
 
                   <p className="mt-2 text-xs leading-relaxed text-[#9D968B]">
-                    Main Admin access is protected strictly by Firebase Authentication and your
-                    immutable Firebase UID. The Admin Panel cannot open even for 1 second without a
-                    live verified Firebase session.
+                    Main Admin access opens directly with your Admin Key. You can update your Admin
+                    Key anytime below (if <code className="text-[#E2C587]">ADMIN_KEY</code> is set in
+                    server environment variables, update it there).
                   </p>
 
-                  <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="border border-[#1E1C17] bg-[#08080A] p-3.5">
-                      <p className="text-[11px] text-[#8A8377]">Bound Super Admin Firebase UID</p>
-                      <div className="mt-1 flex items-center justify-between gap-2">
-                        <code className="truncate font-mono text-xs text-[#E2C587]">
-                          {session.firebaseUid || 'Verified'}
-                        </code>
-                        {session.firebaseUid && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                await navigator.clipboard.writeText(session.firebaseUid || '');
-                                onNotify('success', 'Firebase UID copied', session.firebaseUid);
-                              } catch {
-                                onNotify('info', 'Super Admin UID', session.firebaseUid);
-                              }
-                            }}
-                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center border border-[#2A261F] text-[#9D968B] hover:border-[#C9A45C] hover:text-[#E2C587] cursor-pointer"
-                            aria-label="Copy Firebase UID"
-                          >
-                            <Copy className="h-3.5 w-3.5" />
-                          </button>
-                        )}
+                  <div className="mt-4 space-y-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[#CFC8BC]">
+                        Current Admin Key *
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        value={currentKeyInput}
+                        onChange={(e) => setCurrentKeyInput(e.target.value)}
+                        placeholder="Enter current Admin Key"
+                        className="mt-1.5 min-h-[42px] w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-xs font-medium text-[#CFC8BC]">
+                          New Admin Key *
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={4}
+                          value={newKeyInput}
+                          onChange={(e) => setNewKeyInput(e.target.value)}
+                          placeholder="Enter new Admin Key"
+                          className="mt-1.5 min-h-[42px] w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[#CFC8BC]">
+                          Confirm New Admin Key *
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={4}
+                          value={confirmNewKeyInput}
+                          onChange={(e) => setConfirmNewKeyInput(e.target.value)}
+                          placeholder="Re-enter new Admin Key"
+                          className="mt-1.5 min-h-[42px] w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                        />
                       </div>
                     </div>
 
-                    <div className="border border-[#1E1C17] bg-[#08080A] p-3.5">
-                      <p className="text-[11px] text-[#8A8377]">Verified Firebase Account</p>
-                      <p className="mt-1 truncate text-xs font-medium text-[#F5F1E8]">
-                        {session.email || 'Owner Account'}
-                      </p>
-                    </div>
+                    <button
+                      type="submit"
+                      disabled={changingAdminKey}
+                      className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 border border-[#C9A45C]/65 bg-[#C9A45C]/12 px-5 py-2 text-xs font-semibold tracking-wider text-[#E2C587] transition-colors hover:bg-[#C9A45C] hover:text-[#060607] disabled:opacity-60 cursor-pointer"
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      <span>{changingAdminKey ? 'Updating Admin Key...' : 'Update Main Admin Key'}</span>
+                    </button>
                   </div>
-                </div>
+                </form>
                 </>
               )}
             </div>

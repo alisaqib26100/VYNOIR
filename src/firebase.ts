@@ -26,13 +26,16 @@ import { SubAdminPermissions } from './types';
 export const MAIN_ADMIN_EMAIL = 'ali.saqib45670@gmail.com';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIREBASE_AUTH_DOMAIN = firebaseConfig.authDomain;
-export const ADMIN_REDIRECT_PENDING_KEY = 'vynoir_admin_google_redirect_pending';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-void setPersistence(auth, browserLocalPersistence).catch(() => undefined);
 export const googleProvider = new GoogleAuthProvider();
+
+export const authPersistenceReady: Promise<void> = setPersistence(
+  auth,
+  browserLocalPersistence
+).catch(() => undefined);
 
 export function isMobileDevice(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;

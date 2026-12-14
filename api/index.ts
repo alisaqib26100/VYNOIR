@@ -486,10 +486,31 @@ function verifyHashedSecret(plain: string, stored: string): boolean {
 }
 
 
-const SUPER_ADMIN_EMAIL = 'ali.saqib45670@gmail.com';
+function getEnvAdminKey(): string {
+  return (process.env.ADMIN_KEY || '').trim();
+}
 
-function getEnvSuperAdminUid(): string {
-  return (process.env.SUPER_ADMIN_UID || '').trim();
+function isAdminKeyConfigured(): boolean {
+  return Boolean(getEnvAdminKey() || storeDb.adminKeyHash);
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a, 'utf-8').digest();
+  const hashB = crypto.createHash('sha256').update(b, 'utf-8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function verifyMainAdminKey(candidate: string): boolean {
+  const trimmed = candidate.trim();
+  if (!trimmed) return false;
+  const envKey = getEnvAdminKey();
+  if (envKey) {
+    return timingSafeStringEqual(trimmed, envKey);
+  }
+  if (storeDb.adminKeyHash) {
+    return verifyHashedSecret(trimmed, storeDb.adminKeyHash);
+  }
+  return false;
 }
 
 const DEFAULT_SUB_ADMIN_PERMISSIONS: SubAdminPermissionsRecord = {
@@ -524,12 +545,18 @@ function toSafeSubAdmin(sa: SubAdminRecord) {
   };
 }
 
-
 function getActiveSessionSecret(): string {
   const envSecret = (process.env.SESSION_SECRET || '').trim();
   if (envSecret) return envSecret;
   if (storeDb.sessionSecret && storeDb.sessionSecret.length >= 32) {
     return storeDb.sessionSecret;
+  }
+  const envAdminKey = getEnvAdminKey();
+  if (envAdminKey) {
+    return crypto
+      .createHmac('sha256', 'vynoir-admin-session-v2')
+      .update(envAdminKey, 'utf-8')
+      .digest('hex');
   }
   return FALLBACK_PROCESS_SECRET;
 }
@@ -1174,51 +1201,19 @@ async function requireAdmin(
     const header = req.headers.authorization || '';
     const match = header.match(/^Bearer\s+(.+)$/i);
     const bearerToken = match ? match[1].trim() : '';
-    const firebaseHeaderToken = String(req.headers['x-firebase-token'] || '').trim();
 
-    if (!bearerToken && !firebaseHeaderToken) {
-      res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    if (!bearerToken) {
+      res.status(401).json({ error: 'Authentication required. Please sign in with your Admin Key.' });
       return;
     }
 
-    let payload = bearerToken ? verifySignedToken(bearerToken) : null;
-
-    // Stateless Firebase ID Token verification fallback — eliminates multi-instance 401 bounces
-    if (!payload) {
-      const candidateFbToken =
-        firebaseHeaderToken || (bearerToken.split('.').length === 3 ? bearerToken : '');
-      if (candidateFbToken) {
-        const verified = await verifyFirebaseIdTokenWithGoogle(candidateFbToken);
-        if (
-          verified &&
-          verified.emailVerified &&
-          verified.email.toLowerCase() === SUPER_ADMIN_EMAIL
-        ) {
-          if (storeDb.superAdminUid !== verified.uid) {
-            storeDb.superAdminUid = verified.uid;
-          }
-          const now = Date.now();
-          payload = {
-            scope: 'admin',
-            role: 'main',
-            username: verified.name || 'Super Admin',
-            label: 'Super Admin',
-            firebaseUid: verified.uid,
-            email: verified.email,
-            jti: `fb-${verified.uid}`,
-            iat: now,
-            exp: now + SESSION_TTL_MS,
-          };
-        }
-      }
-    }
-
+    const payload = verifySignedToken(bearerToken);
     if (!payload) {
       res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
       return;
     }
 
-    // Live check: if Sub-Admin was revoked or set Inactive by Super Admin, block immediately
+    // Live check: if Sub-Admin was revoked or set Inactive by Main Admin, block immediately
     if (payload.role === 'sub') {
       const activeSub = storeDb.subAdmins.find((sa) => sa.id === payload.subAdminId);
       if (!activeSub) {
@@ -1230,11 +1225,6 @@ async function requireAdmin(
         return;
       }
       payload.permissions = normalizeSubAdminPermissions(activeSub.permissions);
-    } else if (payload.role === 'main') {
-      if (!payload.firebaseUid) {
-        res.status(401).json({ error: 'Super Admin Firebase session is invalid. Please sign in with Firebase.' });
-        return;
-      }
     }
 
     req.adminSession = payload;
@@ -1939,87 +1929,137 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
 
   // =========================================================================
   // ADMIN AUTHENTICATION:
-  //   1. SUPER ADMIN: STRICT FIREBASE AUTH ONLY (Google / Email) + BOUND UID
-  //   2. SUB-ADMIN: NON-FIREBASE USERNAME + SALTED SCRYPT HASHED PASSWORD
+  //   1. MAIN ADMIN: ADMIN KEY ONLY (process.env.ADMIN_KEY or salted scrypt hash)
+  //   2. SUB-ADMIN: USERNAME + SALTED SCRYPT HASHED PASSWORD
   // =========================================================================
 
   app.get('/api/admin/status', async (_req, res) => {
     await ensureStoreLoaded(true);
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      superAdminAuthMode: 'firebase',
-      superAdminUidBound: Boolean(getEnvSuperAdminUid() || storeDb.superAdminUid),
+      mainAdminAuthMode: 'key',
+      adminKeyConfigured: isAdminKeyConfigured(),
+      adminKeyManagedByEnv: Boolean(getEnvAdminKey()),
       storageMode: getStorageMode(),
     });
   });
 
-  // Super Admin Login via verified Firebase ID Token ONLY (Google / Email Firebase Auth)
-  app.post('/api/admin/login/firebase', async (req, res) => {
+  // One-time Main Admin Key setup (only active when neither ADMIN_KEY env nor claimed hash exists yet)
+  app.post('/api/admin/claim-key', async (req, res) => {
     const ip = getClientIp(req);
-    if (!checkRateLimit(`admin_fb_login:${ip}`, 25, 10 * 60 * 1000)) {
-      res.status(429).json({ error: 'Too many login attempts. Please wait 10 minutes.' });
+    if (!checkRateLimit(`admin_claim:${ip}`, 10, 10 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many attempts. Please wait 10 minutes.' });
+      return;
+    }
+
+    await ensureStoreLoaded(true);
+    if (isAdminKeyConfigured()) {
+      res.status(409).json({
+        error: 'Main Admin Key is already set. Please sign in with your Admin Key.',
+      });
       return;
     }
 
     const body = (req.body || {}) as Record<string, unknown>;
-    const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
-    if (!idToken) {
-      res.status(400).json({ error: 'Firebase authentication token is required.' });
+    const adminKey = typeof body.adminKey === 'string' ? body.adminKey.trim() : '';
+    if (adminKey.length < 4 || adminKey.length > 128) {
+      res.status(400).json({ error: 'Admin Key kam az kam 4 characters ka hona chahiye.' });
       return;
     }
 
-    const verified = await verifyFirebaseIdTokenWithGoogle(idToken);
-    if (!verified) {
-      res.status(401).json({ error: 'Firebase authentication could not be verified.' });
+    storeDb.adminKeyHash = hashSecret(adminKey);
+    await persistStoreDb();
+
+    const token = createSignedToken({
+      role: 'main',
+      username: 'Main Admin',
+      label: 'Main Admin',
+    });
+
+    res.status(201).json({
+      token,
+      session: {
+        role: 'main',
+        username: 'Main Admin',
+        label: 'Main Admin',
+        loggedInAt: new Date().toISOString(),
+      },
+    });
+  });
+
+  // Main Admin Login via Admin Key ONLY
+  app.post('/api/admin/login', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`admin_key_login:${ip}`, 25, 10 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many login attempts. Please wait 10 minutes.' });
       return;
     }
 
-    if (!verified.emailVerified) {
-      res.status(403).json({
-        error: 'Ye Gmail Super Admin nahi hai (email verified nahi hai).',
+    await ensureStoreLoaded(true);
+
+    if (!isAdminKeyConfigured()) {
+      res.status(400).json({
+        error: 'Admin Key abhi set nahi hui. Pehle apni Admin Key set karein.',
+        needsSetup: true,
       });
       return;
     }
 
-    const isAuthorizedEmail = verified.email.toLowerCase() === SUPER_ADMIN_EMAIL;
-    if (!isAuthorizedEmail) {
-      res.status(403).json({
-        error: 'Ye Gmail Super Admin nahi hai',
-      });
+    const body = (req.body || {}) as Record<string, unknown>;
+    const adminKey = typeof body.adminKey === 'string' ? body.adminKey.trim() : '';
+    if (!adminKey) {
+      res.status(400).json({ error: 'Please enter your Main Admin Key.' });
       return;
     }
 
-    // Load store without blocking on slow remote refresh
-    await ensureStoreLoaded(false);
-
-    // Always sync storeDb.superAdminUid to the live Firebase Auth UID of ali.saqib45670@gmail.com
-    // (never fail because of an outdated/stale UID)
-    if (storeDb.superAdminUid !== verified.uid) {
-      storeDb.superAdminUid = verified.uid;
-      void persistStoreDb();
-    } else if (!process.env.SESSION_SECRET && getRedisCredentials()) {
-      void persistStoreDb();
+    if (!verifyMainAdminKey(adminKey)) {
+      res.status(401).json({ error: 'Admin Key ghalat hai. Dobara check karein.' });
+      return;
     }
 
     const token = createSignedToken({
       role: 'main',
-      username: verified.name || 'Super Admin',
-      label: 'Super Admin',
-      firebaseUid: verified.uid,
-      email: verified.email,
+      username: 'Main Admin',
+      label: 'Main Admin',
     });
 
     res.json({
       token,
       session: {
         role: 'main',
-        username: verified.name || 'Super Admin',
-        label: 'Super Admin',
-        firebaseUid: verified.uid,
-        email: verified.email,
+        username: 'Main Admin',
+        label: 'Main Admin',
         loggedInAt: new Date().toISOString(),
       },
     });
+  });
+
+  // Main Admin ONLY: Change Admin Key (when not overridden by server ADMIN_KEY env var)
+  app.post('/api/admin/change-key', requireMainAdmin, async (req, res) => {
+    if (getEnvAdminKey()) {
+      res.status(400).json({
+        error:
+          'Admin Key is managed by the server ADMIN_KEY environment variable. Update ADMIN_KEY in your hosting settings to change it.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const currentKey = typeof body.currentKey === 'string' ? body.currentKey.trim() : '';
+    const newKey = typeof body.newKey === 'string' ? body.newKey.trim() : '';
+
+    if (!currentKey || !verifyMainAdminKey(currentKey)) {
+      res.status(401).json({ error: 'Current Admin Key ghalat hai.' });
+      return;
+    }
+    if (newKey.length < 4 || newKey.length > 128) {
+      res.status(400).json({ error: 'New Admin Key kam az kam 4 characters ka hona chahiye.' });
+      return;
+    }
+
+    storeDb.adminKeyHash = hashSecret(newKey);
+    await persistStoreDb();
+    res.json({ ok: true });
   });
 
   // Sub-Admin Login with Username + Hashed Password (ZERO Firebase Account Required)
@@ -2267,7 +2307,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       analytics: isMain || perms?.viewAnalytics ? storeDb.analytics : createEmptyAnalytics(),
       customerOrders: isMain || perms?.viewOrders ? storeDb.customerOrders : [],
       storageMode: getStorageMode(),
-      envKeyConfigured: Boolean(getEnvSuperAdminUid() || storeDb.superAdminUid),
+      envKeyConfigured: Boolean(getEnvAdminKey()),
     });
   });
 

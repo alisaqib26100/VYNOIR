@@ -403,6 +403,43 @@ export default function App() {
     };
   }, [applyAdminBootstrap]);
 
+  // Silently restore 30-day HttpOnly Customer session on page load so customers stay signed in for 1 month
+  useEffect(() => {
+    let active = true;
+    const restoreCustomerSession = async () => {
+      try {
+        const res = await fetch('/api/customer/session', {
+          cache: 'no-store',
+          credentials: 'include',
+        });
+        if (!res.ok || !active) return;
+        const data = (await res.json().catch(() => ({}))) as {
+          authenticated?: boolean;
+          token?: string;
+          profile?: CustomerProfile | null;
+          orders?: CustomerOrderRecord[];
+          unreadMessages?: number;
+        };
+        if (active && data.authenticated && data.token && data.profile) {
+          setCustomerToken(data.token);
+          setCustomerProfile(data.profile);
+          if (Array.isArray(data.orders)) {
+            setCustomerOrders(data.orders);
+          }
+          if (typeof data.unreadMessages === 'number') {
+            setUnreadCustomerMessages(data.unreadMessages);
+          }
+        }
+      } catch {
+        // Offline or not signed in
+      }
+    };
+    void restoreCustomerSession();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Listen for direct /admin or #admin URL changes
   useEffect(() => {
     const handleUrlAdminTrigger = () => {
@@ -554,6 +591,7 @@ export default function App() {
     try {
       const res = await fetch('/api/customer/me', {
         headers: { Authorization: `Bearer ${activeToken}` },
+        credentials: 'include',
         cache: 'no-store',
       });
       if (res.status === 401) {
@@ -1126,12 +1164,14 @@ export default function App() {
   );
 
   const handleCustomerLogout = useCallback(async () => {
-    if (customerToken) {
-      await fetch('/api/customer/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${customerToken}` },
-      }).catch(() => undefined);
-    }
+    await fetch('/api/customer/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(customerToken ? { Authorization: `Bearer ${customerToken}` } : {}),
+      },
+    }).catch(() => undefined);
     setCustomerToken(null);
     setCustomerProfile(null);
     setCustomerOrders([]);

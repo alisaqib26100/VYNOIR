@@ -688,6 +688,7 @@ const IMAGES_DIR = path.resolve(DATA_DIR, 'images');
 // serverless deployments (Vercel) validate tokens seamlessly across cold starts.
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ADMIN_SESSION_COOKIE = 'vynoir_admin_session';
+const CUSTOMER_SESSION_COOKIE = 'vynoir_customer_session';
 const FALLBACK_PROCESS_SECRET = crypto.randomBytes(32).toString('hex');
 const revokedTokens = new Map<string, number>();
 
@@ -730,6 +731,22 @@ function clearAdminSessionCookie(req: Request, res: Response): void {
   const cookie = isHttpsRequest(req)
     ? `${ADMIN_SESSION_COOKIE}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Secure; SameSite=None; Partitioned`
     : `${ADMIN_SESSION_COOKIE}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax`;
+  res.append('Set-Cookie', cookie);
+}
+
+function setCustomerSessionCookie(req: Request, res: Response, token: string): void {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  const encoded = encodeURIComponent(token);
+  const cookie = isHttpsRequest(req)
+    ? `${CUSTOMER_SESSION_COOKIE}=${encoded}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`
+    : `${CUSTOMER_SESSION_COOKIE}=${encoded}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; SameSite=Lax`;
+  res.append('Set-Cookie', cookie);
+}
+
+function clearCustomerSessionCookie(req: Request, res: Response): void {
+  const cookie = isHttpsRequest(req)
+    ? `${CUSTOMER_SESSION_COOKIE}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Secure; SameSite=None; Partitioned`
+    : `${CUSTOMER_SESSION_COOKIE}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax`;
   res.append('Set-Cookie', cookie);
 }
 
@@ -2055,19 +2072,33 @@ async function requireCustomer(
 
     const header = req.headers.authorization || '';
     const match = header.match(/^Bearer\s+(.+)$/i);
-    if (!match) {
+    const bearerToken = match ? match[1].trim() : '';
+    const cookieToken = !bearerToken ? parseCookieValue(req, CUSTOMER_SESSION_COOKIE) : '';
+
+    if (!bearerToken && !cookieToken) {
       res.status(401).json({ error: 'Please sign in to your VYNOIR account first.' });
       return;
     }
 
-    const payload = verifyCustomerToken(match[1].trim());
+    if (!bearerToken && cookieToken && !verifyCookieCsrf(req)) {
+      res.status(403).json({ error: 'Cross-site request blocked. Please reload and try again.' });
+      return;
+    }
+
+    const payload = verifyCustomerToken(bearerToken || cookieToken);
     if (!payload) {
+      if (cookieToken) {
+        clearCustomerSessionCookie(req, res);
+      }
       res.status(401).json({ error: 'Your session expired. Please sign in again.' });
       return;
     }
 
     const exists = storeDb.customers.find((c) => c.id === payload.customerId);
     if (!exists) {
+      if (cookieToken) {
+        clearCustomerSessionCookie(req, res);
+      }
       res.status(401).json({ error: 'Account not found. Please sign in again.' });
       return;
     }
@@ -2316,8 +2347,14 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     let linkedCustomerEmail: string | undefined;
     const authHeader = req.headers.authorization || '';
     const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
-    if (bearerMatch) {
-      const cSession = verifyCustomerToken(bearerMatch[1].trim());
+    const orderBearerToken = bearerMatch ? bearerMatch[1].trim() : '';
+    const orderCookieToken =
+      !orderBearerToken && verifyCookieCsrf(req)
+        ? parseCookieValue(req, CUSTOMER_SESSION_COOKIE)
+        : '';
+    const orderCustomerToken = orderBearerToken || orderCookieToken;
+    if (orderCustomerToken) {
+      const cSession = verifyCustomerToken(orderCustomerToken);
       if (cSession) {
         linkedCustomerId = cSession.customerId;
         linkedCustomerEmail = cSession.email;
@@ -2417,6 +2454,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       name: created.name,
     });
 
+    setCustomerSessionCookie(req, res, token);
     res.status(201).json({
       token,
       profile: toPublicCustomerProfile(created),
@@ -2464,6 +2502,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       name: existing.name,
     });
 
+    setCustomerSessionCookie(req, res, token);
     res.json({
       token,
       profile: toPublicCustomerProfile(existing),
@@ -2531,9 +2570,51 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       name: customer.name,
     });
 
+    setCustomerSessionCookie(req, res, token);
     res.json({
       token,
       profile: toPublicCustomerProfile(customer),
+    });
+  });
+
+  // Silent 30-day customer session restore from HttpOnly cookie (returns HTTP 200 even when signed out)
+  app.get('/api/customer/session', async (req, res) => {
+    await ensureStoreLoaded(true);
+    setNoCacheHeaders(res);
+
+    const cookieToken = parseCookieValue(req, CUSTOMER_SESSION_COOKIE);
+    if (!cookieToken) {
+      res.json({ authenticated: false, profile: null });
+      return;
+    }
+
+    const payload = verifyCustomerToken(cookieToken);
+    if (!payload) {
+      clearCustomerSessionCookie(req, res);
+      res.json({ authenticated: false, profile: null });
+      return;
+    }
+
+    const customer = storeDb.customers.find((c) => c.id === payload.customerId);
+    if (!customer) {
+      clearCustomerSessionCookie(req, res);
+      res.json({ authenticated: false, profile: null });
+      return;
+    }
+
+    const myOrders = storeDb.customerOrders.filter(
+      (o) =>
+        o.customerId === customer.id ||
+        (o.customerEmail && o.customerEmail.toLowerCase() === customer.email.toLowerCase())
+    );
+    const thread = storeDb.chatThreads[customer.id];
+
+    res.json({
+      authenticated: true,
+      token: cookieToken,
+      profile: toPublicCustomerProfile(customer),
+      orders: myOrders,
+      unreadMessages: thread?.unreadByCustomer || 0,
     });
   });
 
@@ -2586,10 +2667,26 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     res.json({ profile: toPublicCustomerProfile(customer) });
   });
 
-  app.post('/api/customer/logout', requireCustomer, (req: CustomerAuthenticatedRequest, res) => {
-    if (req.customerSession) {
-      revokedTokens.set(req.customerSession.jti, req.customerSession.exp);
+  app.post('/api/customer/logout', async (req, res) => {
+    await ensureStoreLoaded(false);
+    const header = req.headers.authorization || '';
+    const match = header.match(/^Bearer\s+(.+)$/i);
+    const bearerToken = match ? match[1].trim() : '';
+    const cookieToken = parseCookieValue(req, CUSTOMER_SESSION_COOKIE);
+
+    if (!bearerToken && cookieToken && !verifyCookieCsrf(req)) {
+      res.status(403).json({ error: 'Cross-site request blocked.' });
+      return;
     }
+
+    const tokenToRevoke = bearerToken || cookieToken;
+    if (tokenToRevoke) {
+      const payload = verifyCustomerToken(tokenToRevoke);
+      if (payload) {
+        revokedTokens.set(payload.jti, payload.exp);
+      }
+    }
+    clearCustomerSessionCookie(req, res);
     res.json({ ok: true });
   });
 

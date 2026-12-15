@@ -51,6 +51,7 @@ export function CustomerChatModal({
       if (!silent) setLoading(true);
       try {
         const res = await fetch('/api/customer/messages', {
+          credentials: 'include',
           headers: {
             Authorization: `Bearer ${customerToken}`,
           },
@@ -134,8 +135,10 @@ export function CustomerChatModal({
     try {
       const res = await fetch('/api/customer/messages', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${customerToken}`,
         },
         body: JSON.stringify({ text: cleanText }),

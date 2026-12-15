@@ -115,12 +115,16 @@ export async function recordCustomerOrder(
 }> {
   if (typeof window === 'undefined') return { ok: false, error: 'Unavailable' };
   try {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    };
     if (customerToken) {
       headers.Authorization = `Bearer ${customerToken}`;
     }
     const res = await fetch('/api/orders', {
       method: 'POST',
+      credentials: 'include',
       headers,
       keepalive: true,
       body: JSON.stringify(order),

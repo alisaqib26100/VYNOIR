@@ -131,7 +131,11 @@ export function CustomerProfileModal({
 
       const res = await fetch('/api/customer/auth/google', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify({ idToken }),
       });
 
@@ -200,7 +204,11 @@ export function CustomerProfileModal({
 
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify(body),
       });
 
@@ -236,8 +244,10 @@ export function CustomerProfileModal({
     try {
       const res = await fetch('/api/customer/profile', {
         method: 'PUT',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${customerToken}`,
         },
         body: JSON.stringify({

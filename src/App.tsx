@@ -159,19 +159,34 @@ export default function App() {
     setSelectedProduct((prev) => (prev ? byId.get(prev.id) ?? null : null));
   }, []);
 
-  // Fetch global storefront data from server (runs on mount & when tab regains focus)
-  const fetchStorefront = useCallback(async () => {
-    try {
-      const res = await fetch('/api/store', { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        products?: Product[];
-        settings?: StoreSettings;
-        adConfig?: AdConfig;
-        reviews?: Review[];
-      };
+  const storeVersionRef = useRef<number>(0);
 
-      if (Array.isArray(data.products) && data.products.length > 0) {
+  const notifyOtherTabs = useCallback((version?: number) => {
+    if (typeof version === 'number' && version > storeVersionRef.current) {
+      storeVersionRef.current = version;
+    }
+    if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+    try {
+      const ch = new BroadcastChannel('vynoir_store_sync');
+      ch.postMessage({ type: 'store_updated', version: storeVersionRef.current });
+      ch.close();
+    } catch {
+      // Ignore if BroadcastChannel is unavailable
+    }
+  }, []);
+
+  const applyStorePayload = useCallback(
+    (data: {
+      version?: number;
+      products?: Product[];
+      settings?: StoreSettings;
+      adConfig?: AdConfig;
+      reviews?: Review[];
+    }) => {
+      if (typeof data.version === 'number' && data.version > 0) {
+        storeVersionRef.current = Math.max(storeVersionRef.current, data.version);
+      }
+      if (Array.isArray(data.products)) {
         applyLiveProducts(data.products);
       }
       if (data.settings) {
@@ -190,20 +205,152 @@ export default function App() {
       if (Array.isArray(data.reviews)) {
         setServerReviews(data.reviews);
       }
+    },
+    [applyLiveProducts]
+  );
+
+  // Fetch global storefront data from server (cache-busted so every domain gets fresh data immediately)
+  const fetchStorefront = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/store?_t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        version?: number;
+        products?: Product[];
+        settings?: StoreSettings;
+        adConfig?: AdConfig;
+        reviews?: Review[];
+      };
+      applyStorePayload(data);
     } catch {
       // Keep current storefront state if offline
     }
-  }, [applyLiveProducts]);
+  }, [applyStorePayload]);
+
+  // Lightweight version check: only pulls full /api/store when Admin actually changed something
+  const checkStoreVersionAndSync = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/store/version?_t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { version?: number };
+      if (typeof data.version === 'number' && data.version !== storeVersionRef.current) {
+        await fetchStorefront();
+      }
+    } catch {
+      // Offline or transient error
+    }
+  }, [fetchStorefront]);
 
   useEffect(() => {
     trackStorefrontVisitOnce();
     void fetchStorefront();
-    const handleFocus = () => {
-      void fetchStorefront();
+
+    let sse: EventSource | null = null;
+    let sseOpen = false;
+    let sharedCloudStorage = false;
+    let sseRetryTimer: number | null = null;
+    let disposed = false;
+
+    const connectSse = () => {
+      if (disposed || typeof EventSource === 'undefined') return;
+      try {
+        const source = new EventSource('/api/store/stream');
+        sse = source;
+
+        const handlePayloadEvent = (event: MessageEvent) => {
+          try {
+            const parsed = JSON.parse(event.data) as {
+              version?: number;
+              products?: Product[];
+              settings?: StoreSettings;
+              adConfig?: AdConfig;
+              reviews?: Review[];
+              storageMode?: string;
+              serverless?: boolean;
+            };
+            applyStorePayload(parsed);
+            if (parsed.storageMode === 'redis') {
+              sharedCloudStorage = true;
+            }
+            if (parsed.serverless) {
+              // On Vercel serverless, close stream cleanly; fast version sync handles instant updates
+              sseOpen = false;
+              source.close();
+              return;
+            }
+            sseOpen = true;
+          } catch {
+            // Ignore malformed SSE payload
+          }
+        };
+
+        source.addEventListener('store_init', handlePayloadEvent as EventListener);
+        source.addEventListener('store_updated', handlePayloadEvent as EventListener);
+        source.onerror = () => {
+          sseOpen = false;
+          source.close();
+          if (!disposed && sseRetryTimer === null) {
+            sseRetryTimer = window.setTimeout(() => {
+              sseRetryTimer = null;
+              connectSse();
+            }, 8000);
+          }
+        };
+      } catch {
+        // Fallback to version sync below
+      }
     };
-    window.addEventListener('focus', handleFocus);
-    return () => window.removeEventListener('focus', handleFocus);
-  }, [fetchStorefront]);
+
+    connectSse();
+
+    // Instant cross-tab sync within the same browser (<10ms)
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel('vynoir_store_sync');
+        channel.onmessage = () => {
+          void fetchStorefront();
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
+    // Fast cross-domain / cross-device sync (works across vynoir.store, www.vynoir.store, Vercel, mobile)
+    const syncTimer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (sseOpen && !sharedCloudStorage) return;
+      void checkStoreVersionAndSync();
+    }, 3000);
+
+    const handleImmediateRefresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      void checkStoreVersionAndSync();
+    };
+
+    window.addEventListener('focus', handleImmediateRefresh);
+    window.addEventListener('online', handleImmediateRefresh);
+    window.addEventListener('pageshow', handleImmediateRefresh);
+    document.addEventListener('visibilitychange', handleImmediateRefresh);
+
+    return () => {
+      disposed = true;
+      window.clearInterval(syncTimer);
+      if (sseRetryTimer !== null) window.clearTimeout(sseRetryTimer);
+      sse?.close();
+      channel?.close();
+      window.removeEventListener('focus', handleImmediateRefresh);
+      window.removeEventListener('online', handleImmediateRefresh);
+      window.removeEventListener('pageshow', handleImmediateRefresh);
+      document.removeEventListener('visibilitychange', handleImmediateRefresh);
+    };
+  }, [applyStorePayload, checkStoreVersionAndSync, fetchStorefront]);
 
   useEffect(() => {
     adminTokenRef.current = adminToken;
@@ -515,7 +662,7 @@ export default function App() {
   // Admin Product CRUD Actions (Main Admin & Sub-Admins)
   const handleAddProduct = useCallback(
     async (newProductData: Omit<Product, 'id' | 'createdAt'>) => {
-      const result = await adminFetch<{ product: Product; products: Product[] }>(
+      const result = await adminFetch<{ product: Product; products: Product[]; version?: number }>(
         '/api/admin/products',
         {
           method: 'POST',
@@ -527,18 +674,19 @@ export default function App() {
         return;
       }
       applyLiveProducts(result.data.products);
+      notifyOtherTabs(result.data.version);
       notify(
         'success',
         'Product published globally',
         `${result.data.product.name} is now live for all visitors.`
       );
     },
-    [adminFetch, applyLiveProducts, notify]
+    [adminFetch, applyLiveProducts, notify, notifyOtherTabs]
   );
 
   const handleUpdateProduct = useCallback(
     async (updated: Product) => {
-      const result = await adminFetch<{ product: Product; products: Product[] }>(
+      const result = await adminFetch<{ product: Product; products: Product[]; version?: number }>(
         `/api/admin/products/${encodeURIComponent(updated.id)}`,
         {
           method: 'PUT',
@@ -550,18 +698,19 @@ export default function App() {
         return;
       }
       applyLiveProducts(result.data.products);
+      notifyOtherTabs(result.data.version);
       notify(
         'success',
         'Price & details synced globally',
         `${updated.name} is now ${formatPKR(updated.price)} for all visitors.`
       );
     },
-    [adminFetch, applyLiveProducts, notify]
+    [adminFetch, applyLiveProducts, notify, notifyOtherTabs]
   );
 
   const handleSetAllProductsPrice = useCallback(
     async (price: number) => {
-      const result = await adminFetch<{ products: Product[] }>(
+      const result = await adminFetch<{ products: Product[]; version?: number }>(
         '/api/admin/products/bulk-price',
         {
           method: 'POST',
@@ -573,19 +722,20 @@ export default function App() {
         return;
       }
       applyLiveProducts(result.data.products);
+      notifyOtherTabs(result.data.version);
       notify(
         'success',
         `All perfumes set to ${formatPKR(price)}`,
         'Every visitor across all devices now sees this exact price.'
       );
     },
-    [adminFetch, applyLiveProducts, notify]
+    [adminFetch, applyLiveProducts, notify, notifyOtherTabs]
   );
 
   const handleDeleteProduct = useCallback(
     async (productId: string) => {
       const target = products.find((p) => p.id === productId);
-      const result = await adminFetch<{ products: Product[] }>(
+      const result = await adminFetch<{ products: Product[]; version?: number }>(
         `/api/admin/products/${encodeURIComponent(productId)}`,
         { method: 'DELETE' }
       );
@@ -594,13 +744,14 @@ export default function App() {
         return;
       }
       applyLiveProducts(result.data.products);
+      notifyOtherTabs(result.data.version);
       notify(
         'success',
         'Product deleted globally',
         target ? `${target.name} removed for all visitors.` : 'Product removed.'
       );
     },
-    [adminFetch, applyLiveProducts, notify, products]
+    [adminFetch, applyLiveProducts, notify, notifyOtherTabs, products]
   );
 
   // Main Admin ONLY: Create, Update & Revoke Sub-Admin Accounts (Salted Hashed Password)
@@ -703,28 +854,32 @@ export default function App() {
   // Main Admin ONLY: Store Contact, WhatsApp & Bank Account Settings
   const handleUpdateSettings = useCallback(
     async (updatedSettings: StoreSettings) => {
-      const result = await adminFetch<{ settings: StoreSettings }>('/api/admin/settings', {
-        method: 'PUT',
-        body: JSON.stringify(updatedSettings),
-      });
+      const result = await adminFetch<{ settings: StoreSettings; version?: number }>(
+        '/api/admin/settings',
+        {
+          method: 'PUT',
+          body: JSON.stringify(updatedSettings),
+        }
+      );
       if (!result.ok || !result.data) {
         notify('error', 'Failed to save settings', result.error || 'Please try again.');
         return;
       }
       setSettings(result.data.settings);
+      notifyOtherTabs(result.data.version);
       notify(
         'success',
         'WhatsApp & Bank saved globally',
         'All visitors now see your updated WhatsApp and UBL bank details.'
       );
     },
-    [adminFetch, notify]
+    [adminFetch, notify, notifyOtherTabs]
   );
 
   // Main Admin ONLY: AdSense / Adsterra Monetization Config
   const handleUpdateAdConfig = useCallback(
     async (updatedAdConfig: AdConfig) => {
-      const result = await adminFetch<{ adConfig: AdConfig }>('/api/admin/ads', {
+      const result = await adminFetch<{ adConfig: AdConfig; version?: number }>('/api/admin/ads', {
         method: 'PUT',
         body: JSON.stringify(updatedAdConfig),
       });
@@ -733,6 +888,7 @@ export default function App() {
         return;
       }
       setAdConfig(result.data.adConfig);
+      notifyOtherTabs(result.data.version);
       const detectedClient = extractAdSenseClientId(
         result.data.adConfig.adsenseClientId,
         result.data.adConfig.headCode
@@ -745,7 +901,7 @@ export default function App() {
           : 'Your ad configuration is now live.'
       );
     },
-    [adminFetch, notify]
+    [adminFetch, notify, notifyOtherTabs]
   );
 
 

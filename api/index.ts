@@ -196,6 +196,7 @@ export interface ChatThreadRecord {
 }
 
 interface StoreDatabase {
+  storeVersion: number;
   superAdminUid: string | null;
   adminKeyHash: string | null;
   sessionSecret: string | null;
@@ -420,6 +421,7 @@ export function getStorageMode(): StorageMode {
 }
 
 const REDIS_STORE_KEY = 'vynoir:store:v1';
+const REDIS_VERSION_KEY = 'vynoir:store:version';
 const REDIS_IMAGE_PREFIX = 'vynoir:img:';
 
 // Use /tmp on serverless read-only platforms (Vercel) and ./data on standard Node servers
@@ -914,6 +916,7 @@ function buildAdminCustomerList() {
 
 function createInitialDb(): StoreDatabase {
   return {
+    storeVersion: Date.now(),
     superAdminUid: null,
     adminKeyHash: null,
     sessionSecret: crypto.randomBytes(32).toString('hex'),
@@ -948,17 +951,17 @@ function hydrateStoreDb(parsed: Partial<StoreDatabase>): StoreDatabase {
         updatedAt: (sa as Partial<SubAdminRecord>).updatedAt || sa.createdAt,
       }))
     : [];
+  const parsedVersion = Number(parsed.storeVersion);
   return {
+    storeVersion:
+      Number.isFinite(parsedVersion) && parsedVersion > 0 ? parsedVersion : base.storeVersion,
     superAdminUid: typeof parsed.superAdminUid === 'string' ? parsed.superAdminUid : null,
     adminKeyHash: typeof parsed.adminKeyHash === 'string' ? parsed.adminKeyHash : null,
     sessionSecret:
       typeof parsed.sessionSecret === 'string' && parsed.sessionSecret.length >= 32
         ? parsed.sessionSecret
         : base.sessionSecret,
-    products:
-      Array.isArray(parsed.products) && parsed.products.length > 0
-        ? parsed.products
-        : base.products,
+    products: Array.isArray(parsed.products) ? parsed.products : base.products,
     settings: {
       ...base.settings,
       ...(parsed.settings || {}),
@@ -1073,9 +1076,73 @@ async function ensureStoreLoaded(forceFresh = false): Promise<StoreDatabase> {
   return storeDb;
 }
 
-async function persistStoreDb(): Promise<void> {
+const sseStoreClients = new Set<Response>();
+const MAX_SSE_CLIENTS = 500;
+
+function setNoCacheHeaders(res: Response): void {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('CDN-Cache-Control', 'no-store');
+  res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+}
+
+function buildPublicStorefrontPayload() {
+  return {
+    version: storeDb.storeVersion || 1,
+    products: storeDb.products,
+    settings: storeDb.settings,
+    adConfig: storeDb.adConfig,
+    reviews: storeDb.reviews,
+    storageMode: getStorageMode(),
+  };
+}
+
+function broadcastStorefrontUpdate(): void {
+  if (sseStoreClients.size === 0) return;
+  const frame = `event: store_updated\ndata: ${JSON.stringify(buildPublicStorefrontPayload())}\n\n`;
+  for (const client of sseStoreClients) {
+    try {
+      client.write(frame);
+    } catch {
+      sseStoreClients.delete(client);
+    }
+  }
+}
+
+async function readLatestStoreVersion(): Promise<number> {
+  const redis = getRedisCredentials();
+  if (!redis) {
+    return storeDb.storeVersion || 1;
+  }
+  try {
+    const res = await fetch(`${redis.url}/get/${encodeURIComponent(REDIS_VERSION_KEY)}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${redis.token}`,
+      },
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { result?: string | number | null };
+      const parsed = Number(data.result);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Fall back to in-memory version
+  }
+  await ensureStoreLoaded(true);
+  return storeDb.storeVersion || 1;
+}
+
+async function persistStoreDb(bumpStoreVersion = false): Promise<void> {
   if (!storeDb.sessionSecret || storeDb.sessionSecret.length < 32) {
     storeDb.sessionSecret = crypto.randomBytes(32).toString('hex');
+  }
+  if (bumpStoreVersion) {
+    storeDb.storeVersion = Math.max(Date.now(), (storeDb.storeVersion || 0) + 1);
   }
 
   const serialized = JSON.stringify(storeDb);
@@ -1093,6 +1160,17 @@ async function persistStoreDb(): Promise<void> {
       });
       if (res.ok) {
         lastRedisSyncAt = Date.now();
+        if (bumpStoreVersion) {
+          // Write version AFTER store data so every domain/instance reads committed state
+          await fetch(redis.url, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${redis.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(['SET', REDIS_VERSION_KEY, String(storeDb.storeVersion)]),
+          }).catch(() => {});
+        }
       } else {
         console.error('Upstash Redis write failed with status:', res.status);
       }
@@ -1113,6 +1191,10 @@ async function persistStoreDb(): Promise<void> {
     if (!redis) {
       console.error('Failed to persist VYNOIR store database to disk:', err);
     }
+  }
+
+  if (bumpStoreVersion) {
+    broadcastStorefrontUpdate();
   }
 }
 
@@ -1580,15 +1662,57 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     });
   });
 
-  // Live Storefront State (Products/Prices, Settings, Ads, Reviews — NO customer PII or secrets!)
+  // Live Storefront State (Always fresh from shared storage, zero CDN caching — NO PII/secrets!)
   app.get('/api/store', async (_req, res) => {
-    await ensureStoreLoaded(false);
-    res.setHeader('Cache-Control', 'no-store');
+    await ensureStoreLoaded(true);
+    setNoCacheHeaders(res);
+    res.json(buildPublicStorefrontPayload());
+  });
+
+  // Ultra-lightweight storefront version check (~30 bytes) for instant multi-domain/serverless sync
+  app.get('/api/store/version', async (_req, res) => {
+    const version = await readLatestStoreVersion();
+    setNoCacheHeaders(res);
     res.json({
-      products: storeDb.products,
-      settings: storeDb.settings,
-      adConfig: storeDb.adConfig,
-      reviews: storeDb.reviews,
+      version,
+      storageMode: getStorageMode(),
+    });
+  });
+
+  // Real-time Server-Sent Events (SSE) stream for immediate storefront updates across all clients
+  app.get('/api/store/stream', async (req, res) => {
+    await ensureStoreLoaded(true);
+    setNoCacheHeaders(res);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const initPayload = {
+      ...buildPublicStorefrontPayload(),
+      serverless: Boolean(process.env.VERCEL),
+    };
+    res.write(`event: store_init\ndata: ${JSON.stringify(initPayload)}\n\n`);
+
+    // On Vercel serverless functions, return cleanly after init so clients seamlessly use fast version sync
+    if (process.env.VERCEL || sseStoreClients.size >= MAX_SSE_CLIENTS) {
+      res.end();
+      return;
+    }
+
+    sseStoreClients.add(res);
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        sseStoreClients.delete(res);
+      }
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      sseStoreClients.delete(res);
     });
   });
 
@@ -2135,13 +2259,13 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     };
 
     storeDb.reviews = [newReview, ...storeDb.reviews].slice(0, 100);
-    await persistStoreDb();
-    res.status(201).json({ review: newReview });
+    await persistStoreDb(true);
+    res.status(201).json({ review: newReview, version: storeDb.storeVersion });
   });
 
   // Dynamic ads.txt route for Google AdSense & Adsterra domain verification
   app.get('/ads.txt', async (_req, res) => {
-    await ensureStoreLoaded(false);
+    await ensureStoreLoaded(true);
     const normalizedClientId = extractAdSenseClientId(
       storeDb.adConfig.adsenseClientId,
       storeDb.adConfig.headCode
@@ -2503,8 +2627,12 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     };
 
     storeDb.products = [created, ...storeDb.products];
-    await persistStoreDb();
-    res.status(201).json({ product: created, products: storeDb.products });
+    await persistStoreDb(true);
+    res.status(201).json({
+      product: created,
+      products: storeDb.products,
+      version: storeDb.storeVersion,
+    });
   });
 
   app.put(
@@ -2573,8 +2701,12 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       };
 
       storeDb.products[index] = updated;
-      await persistStoreDb();
-      res.json({ product: updated, products: storeDb.products });
+      await persistStoreDb(true);
+      res.json({
+        product: updated,
+        products: storeDb.products,
+        version: storeDb.storeVersion,
+      });
     }
   );
 
@@ -2590,8 +2722,8 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       }
 
       storeDb.products = storeDb.products.map((p) => ({ ...p, price }));
-      await persistStoreDb();
-      res.json({ products: storeDb.products });
+      await persistStoreDb(true);
+      res.json({ products: storeDb.products, version: storeDb.storeVersion });
     }
   );
 
@@ -2606,8 +2738,8 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
         res.status(404).json({ error: 'Product not found.' });
         return;
       }
-      await persistStoreDb();
-      res.json({ products: storeDb.products });
+      await persistStoreDb(true);
+      res.json({ products: storeDb.products, version: storeDb.storeVersion });
     }
   );
 
@@ -2943,8 +3075,8 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
           : storeDb.settings.city,
     };
 
-    await persistStoreDb();
-    res.json({ settings: storeDb.settings });
+    await persistStoreDb(true);
+    res.json({ settings: storeDb.settings, version: storeDb.storeVersion });
   });
 
   app.put('/api/admin/ads', requireMainAdmin, async (req, res) => {
@@ -3002,8 +3134,8 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       },
     };
 
-    await persistStoreDb();
-    res.json({ adConfig: storeDb.adConfig });
+    await persistStoreDb(true);
+    res.json({ adConfig: storeDb.adConfig, version: storeDb.storeVersion });
   });
   return app;
 }

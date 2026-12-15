@@ -276,7 +276,7 @@ export default function App() {
               serverless?: boolean;
             };
             applyStorePayload(parsed);
-            if (parsed.storageMode === 'redis') {
+            if (parsed.storageMode === 'blob' || parsed.storageMode === 'redis') {
               sharedCloudStorage = true;
             }
             if (parsed.serverless) {
@@ -767,6 +767,40 @@ export default function App() {
       );
     },
     [adminFetch, applyLiveProducts, notify, notifyOtherTabs, products]
+  );
+
+  // Admin Product Image Upload & Delete via /api/upload (Vercel Blob Storage)
+  const handleUploadProductImage = useCallback(
+    async (payload: {
+      productId: string;
+      fileName: string;
+      dataUrl: string;
+    }): Promise<{ url: string; storage?: string } | null> => {
+      const result = await adminFetch<{ url: string; pathname?: string; storage?: string }>(
+        '/api/upload',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      );
+      if (!result.ok || !result.data?.url) {
+        notify('error', 'Image upload failed', result.error || 'Could not upload image.');
+        return null;
+      }
+      return { url: result.data.url, storage: result.data.storage };
+    },
+    [adminFetch, notify]
+  );
+
+  const handleDeleteUploadedImage = useCallback(
+    async (url: string): Promise<boolean> => {
+      const result = await adminFetch<{ ok: boolean; deleted?: boolean }>('/api/upload', {
+        method: 'DELETE',
+        body: JSON.stringify({ url }),
+      });
+      return Boolean(result.ok);
+    },
+    [adminFetch]
   );
 
   // Main Admin ONLY: Create, Update & Revoke Sub-Admin Accounts (Salted Hashed Password)
@@ -1495,6 +1529,8 @@ export default function App() {
           onUpdateProduct={handleUpdateProduct}
           onSetAllProductsPrice={handleSetAllProductsPrice}
           onDeleteProduct={handleDeleteProduct}
+          onUploadProductImage={handleUploadProductImage}
+          onDeleteUploadedImage={handleDeleteUploadedImage}
           onCreateSubAdmin={handleCreateSubAdmin}
           onUpdateSubAdmin={handleUpdateSubAdmin}
           onDeleteSubAdmin={handleDeleteSubAdmin}

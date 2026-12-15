@@ -412,9 +412,11 @@ export function AdminLoginModal({
 
               {needsPermanentEnvTip && (
                 <p className="border border-[#26231D] bg-[#09090C] px-3 py-2.5 text-[11px] leading-relaxed text-[#9D968B]">
-                  Tip: Vercel restarts ke baad bhi key hamesha lock rakhne ke liye Vercel Settings →
-                  Environment Variables me <code className="text-[#E2C587]">ADMIN_KEY</code> add
-                  karein (aur permanent photos/Sub-Admins ke liye Upstash Redis connect karein).
+                  Tip: Admin Key, Sub-Admins, aur product photos hamesha permanent rakhne ke liye
+                  Vercel Dashboard → Storage me{' '}
+                  <strong className="text-[#E2C587]">Vercel Blob</strong> connect karke Redeploy
+                  karein (<code className="text-[#E2C587]">BLOB_READ_WRITE_TOKEN</code> auto-set ho
+                  jata hai).
                 </p>
               )}
             </form>

@@ -103,7 +103,7 @@ export interface AdConfig {
   slots: Record<AdSlotId, AdSlotConfig>;
 }
 
-export type StorageMode = 'redis' | 'file' | 'ephemeral_vercel';
+export type StorageMode = 'blob' | 'redis' | 'file' | 'ephemeral_vercel';
 
 export interface DailyAnalyticsStat {
   date: string;

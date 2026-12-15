@@ -9,6 +9,7 @@ import {
   EyeOff,
   Image as ImageIcon,
   KeyRound,
+  Loader2,
   Lock,
   LogOut,
   Megaphone,
@@ -76,6 +77,12 @@ interface AdminDashboardProps {
   onUpdateProduct: (product: Product) => Promise<boolean> | boolean | void;
   onSetAllProductsPrice: (price: number) => Promise<void> | void;
   onDeleteProduct: (productId: string) => Promise<void> | void;
+  onUploadProductImage: (payload: {
+    productId: string;
+    fileName: string;
+    dataUrl: string;
+  }) => Promise<{ url: string; storage?: string } | null>;
+  onDeleteUploadedImage: (url: string) => Promise<boolean>;
   onCreateSubAdmin: (
     username: string,
     password: string,
@@ -172,6 +179,8 @@ export function AdminDashboard({
   onUpdateProduct,
   onSetAllProductsPrice,
   onDeleteProduct,
+  onUploadProductImage,
+  onDeleteUploadedImage,
   onCreateSubAdmin,
   onUpdateSubAdmin,
   onDeleteSubAdmin,
@@ -243,6 +252,8 @@ export function AdminDashboard({
   const [resettingSubId, setResettingSubId] = useState<string | null>(null);
   const [resetSubPasswordInput, setResetSubPasswordInput] = useState('');
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [deletingImage, setDeletingImage] = useState(false);
+  const [pendingBlobUrl, setPendingBlobUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (isMainAdmin) return;
@@ -286,7 +297,25 @@ export function AdminDashboard({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, confirmDeleteProduct, confirmDeleteSubAdmin, onClose]);
 
-  const resetProductForm = () => {
+  const isVercelBlobUrl = (url: string) =>
+    /^https:\/\/[^/]+\.blob\.vercel-storage\.com\/products\//i.test(url.trim());
+
+  const cleanupPendingBlob = (keepUrl?: string) => {
+    if (pendingBlobUrl && pendingBlobUrl !== keepUrl && isVercelBlobUrl(pendingBlobUrl)) {
+      const toDelete = pendingBlobUrl;
+      setPendingBlobUrl(null);
+      void onDeleteUploadedImage(toDelete);
+    } else {
+      setPendingBlobUrl(null);
+    }
+  };
+
+  const resetProductForm = (discardUnsavedBlob = true) => {
+    if (discardUnsavedBlob) {
+      cleanupPendingBlob();
+    } else {
+      setPendingBlobUrl(null);
+    }
     setEditingProductId(null);
     setProdName('');
     setProdPrice('');
@@ -299,11 +328,12 @@ export function AdminDashboard({
   };
 
   const openAddProductForm = () => {
-    resetProductForm();
+    resetProductForm(true);
     setShowProductForm(true);
   };
 
   const openEditProductForm = (product: Product) => {
+    cleanupPendingBlob();
     setEditingProductId(product.id);
     setProdName(product.name);
     setProdPrice(String(product.price));
@@ -388,16 +418,28 @@ export function AdminDashboard({
     setUploadingImage(true);
     try {
       const optimizedDataUrl = await optimizeImageFile(file);
-      setProdImage(optimizedDataUrl);
+      const uploaded = await onUploadProductImage({
+        productId: editingProductId || 'new',
+        fileName: file.name || 'photo.webp',
+        dataUrl: optimizedDataUrl,
+      });
+      if (!uploaded?.url) {
+        return;
+      }
+      if (pendingBlobUrl && pendingBlobUrl !== uploaded.url && isVercelBlobUrl(pendingBlobUrl)) {
+        void onDeleteUploadedImage(pendingBlobUrl);
+      }
+      setProdImage(uploaded.url);
+      setPendingBlobUrl(isVercelBlobUrl(uploaded.url) ? uploaded.url : null);
       onNotify(
         'success',
-        'Photo ready to save',
-        'Optimized automatically — click Save Changes / Publish to store permanently.'
+        uploaded.storage === 'blob' ? 'Uploaded to Vercel Blob' : 'Photo uploaded',
+        'Permanent URL ready — click Update / Save Product to publish.'
       );
     } catch (err) {
       onNotify(
         'error',
-        'Could not process image',
+        'Could not upload image',
         err instanceof Error ? err.message : 'Please try another photo.'
       );
     } finally {
@@ -405,8 +447,37 @@ export function AdminDashboard({
     }
   };
 
+  const handleRemoveUploadedPhoto = async () => {
+    const current = prodImage.trim();
+    if (pendingBlobUrl && current === pendingBlobUrl && isVercelBlobUrl(current)) {
+      setDeletingImage(true);
+      try {
+        await onDeleteUploadedImage(current);
+        setPendingBlobUrl(null);
+        setProdImage(VYNOIR_BOTTLE_PATH);
+        onNotify('info', 'Photo deleted', 'Image removed from Vercel Blob Storage.');
+      } finally {
+        setDeletingImage(false);
+      }
+      return;
+    }
+
+    setProdImage(VYNOIR_BOTTLE_PATH);
+    if (isVercelBlobUrl(current)) {
+      onNotify(
+        'info',
+        'Photo cleared',
+        'Click Update Product to save and delete the previous photo from Vercel Blob.'
+      );
+    }
+  };
+
   const handleSaveProduct = async (e: FormEvent) => {
     e.preventDefault();
+    if (uploadingImage) {
+      onNotify('info', 'Uploading...', 'Please wait for the image upload to finish.');
+      return;
+    }
     const numericPrice = Number(prodPrice);
     if (!prodName.trim()) {
       onNotify('error', 'Product name required', 'Please enter a perfume title.');
@@ -469,7 +540,10 @@ export function AdminDashboard({
       }
 
       if (saved !== false) {
-        resetProductForm();
+        if (pendingBlobUrl && pendingBlobUrl !== finalImage && isVercelBlobUrl(pendingBlobUrl)) {
+          void onDeleteUploadedImage(pendingBlobUrl);
+        }
+        resetProductForm(false);
         setShowProductForm(false);
       }
     } finally {
@@ -824,14 +898,17 @@ export function AdminDashboard({
                       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
                       <div>
                         <p className="font-semibold text-amber-200">
-                          Temporary Vercel Storage Active — Photos &amp; Prices Reset on Server Restart
+                          Vercel Blob Storage Not Connected Yet — Connect Once for Permanent Photos &amp; Keys
                         </p>
                         <p className="mt-0.5 text-amber-100/85">
-                          Photos, prices, aur Sub-Admins ko hamesha ke liye save rakhne ke liye{' '}
+                          Product photos, Admin Key, Sub-Admins, aur prices hamesha save rakhne ke
+                          liye{' '}
                           <strong className="text-white">
-                            Vercel Dashboard → Storage → Create Database → Upstash Redis (Free)
+                            Vercel Dashboard → Storage → Create Database → Blob
                           </strong>{' '}
-                          connect karke <strong className="text-white">Redeploy</strong> karein.
+                          connect karein (ye automatically{' '}
+                          <code className="text-[#E2C587]">BLOB_READ_WRITE_TOKEN</code> set kar
+                          dega), phir <strong className="text-white">Redeploy</strong> karein.
                         </p>
                       </div>
                     </div>
@@ -1063,27 +1140,43 @@ export function AdminDashboard({
                               className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
                             />
                             <div className="mt-2 flex flex-wrap items-center gap-2.5">
-                              <button
-                                type="button"
-                                onClick={() => setProdImage(VYNOIR_BOTTLE_PATH)}
-                                className="inline-flex items-center gap-1.5 border border-[#2A261F] px-3 py-1.5 text-xs text-[#CFC8BC] transition-colors hover:border-[#C9A45C] hover:text-[#E2C587] cursor-pointer"
-                              >
-                                <ImageIcon className="h-3.5 w-3.5" />
-                                <span>Use VYNOIR Signature Photo</span>
-                              </button>
-                              <label className="inline-flex items-center gap-1.5 border border-[#C9A45C]/45 bg-[#C9A45C]/10 px-3 py-1.5 text-xs text-[#E2C587] transition-colors hover:bg-[#C9A45C] hover:text-[#060607] cursor-pointer">
-                                <Upload className="h-3.5 w-3.5" />
+                              <label className="inline-flex items-center gap-1.5 border border-[#C9A45C]/45 bg-[#C9A45C]/10 px-3 py-1.5 text-xs font-medium text-[#E2C587] transition-colors hover:bg-[#C9A45C] hover:text-[#060607] cursor-pointer">
+                                {uploadingImage ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Upload className="h-3.5 w-3.5" />
+                                )}
                                 <span>
-                                  {uploadingImage ? 'Optimizing Photo...' : 'Upload Photo (Any Size)'}
+                                  {uploadingImage ? 'Uploading...' : 'Upload Photo (Vercel Blob)'}
                                 </span>
                                 <input
                                   type="file"
                                   accept="image/*"
-                                  disabled={uploadingImage}
+                                  disabled={uploadingImage || deletingImage}
                                   onChange={(ev) => void handleImageFileUpload(ev)}
                                   className="sr-only"
                                 />
                               </label>
+                              {prodImage.trim() && prodImage.trim() !== VYNOIR_BOTTLE_PATH && (
+                                <button
+                                  type="button"
+                                  disabled={uploadingImage || deletingImage}
+                                  onClick={() => void handleRemoveUploadedPhoto()}
+                                  className="inline-flex items-center gap-1.5 border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300 transition-colors hover:bg-rose-500 hover:text-white disabled:opacity-50 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  <span>{deletingImage ? 'Deleting...' : 'Delete Photo'}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={uploadingImage || deletingImage}
+                                onClick={() => void handleRemoveUploadedPhoto()}
+                                className="inline-flex items-center gap-1.5 border border-[#2A261F] px-3 py-1.5 text-xs text-[#CFC8BC] transition-colors hover:border-[#C9A45C] hover:text-[#E2C587] disabled:opacity-50 cursor-pointer"
+                              >
+                                <ImageIcon className="h-3.5 w-3.5" />
+                                <span>Use VYNOIR Signature Photo</span>
+                              </button>
                             </div>
                           </div>
 
@@ -1106,33 +1199,41 @@ export function AdminDashboard({
                         <div className="flex flex-col justify-between lg:col-span-4">
                           <div>
                             <p className="text-xs font-medium text-[#CFC8BC]">Live Bottle Preview</p>
-                            <div className="mt-2 aspect-[4/5] w-full overflow-hidden border border-[#26231D] bg-[#08080A]">
+                            <div className="relative mt-2 aspect-[4/5] w-full overflow-hidden border border-[#26231D] bg-[#08080A]">
                               <ProductImage
                                 src={prodImage || VYNOIR_BOTTLE_PATH}
                                 alt={prodName || 'Perfume preview'}
                               />
+                              {uploadingImage && (
+                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/75 text-xs font-medium text-[#E2C587]">
+                                  <Loader2 className="h-6 w-6 animate-spin text-[#C9A45C]" />
+                                  <span>Uploading...</span>
+                                </div>
+                              )}
                             </div>
                           </div>
 
                           <div className="mt-5 flex items-center gap-2.5">
                             <button
                               type="submit"
-                              disabled={savingProduct}
+                              disabled={savingProduct || uploadingImage || deletingImage}
                               className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 bg-[#C9A45C] px-4 py-2.5 text-xs font-semibold tracking-wider text-[#060607] transition-colors hover:bg-[#E2C587] disabled:opacity-60 cursor-pointer"
                             >
                               <Check className="h-4 w-4" />
                               <span>
-                                {savingProduct
-                                  ? 'Syncing...'
-                                  : editingProductId
-                                    ? 'Update Product'
-                                    : 'Save Product'}
+                                {uploadingImage
+                                  ? 'Uploading...'
+                                  : savingProduct
+                                    ? 'Syncing...'
+                                    : editingProductId
+                                      ? 'Update Product'
+                                      : 'Save Product'}
                               </span>
                             </button>
                             <button
                               type="button"
                               onClick={() => {
-                                resetProductForm();
+                                resetProductForm(true);
                                 setShowProductForm(false);
                               }}
                               className="min-h-[44px] border border-[#2A261F] px-4 py-2.5 text-xs text-[#9D968B] transition-colors hover:text-[#F5F1E8] cursor-pointer"

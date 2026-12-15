@@ -209,14 +209,16 @@ export function AdminAnalyticsPanel({
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
           <div>
             <p className="font-semibold text-amber-300">
-              Connect Free Upstash Redis in Vercel for Permanent Storage
+              Connect Vercel Blob Storage for Permanent Photos, Keys &amp; Data
             </p>
             <p className="mt-1 text-amber-100/90">
               Your site is currently using Vercel’s temporary serverless storage, which resets on
-              cold starts. To keep your <strong>Admin Key</strong>, <strong>Sub-Admins</strong>,{' '}
-              <strong>prices</strong>, and <strong>customer visits/clicks</strong> saved forever,
-              open <strong>Vercel Dashboard → Storage → Create Database → Upstash Redis (Free)</strong>,
-              connect it to this project, and click <strong>Redeploy</strong>.
+              cold starts. To keep your <strong>Product Photos</strong>, <strong>Admin Key</strong>,{' '}
+              <strong>Sub-Admins</strong>, <strong>prices</strong>, and <strong>orders</strong>{' '}
+              saved permanently, open{' '}
+              <strong>Vercel Dashboard → Storage → Create Database → Blob</strong>, connect it to
+              this project (sets <code>BLOB_READ_WRITE_TOKEN</code> automatically), and click{' '}
+              <strong>Redeploy</strong>.
             </p>
           </div>
         </div>
@@ -225,9 +227,11 @@ export function AdminAnalyticsPanel({
           <div className="flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
             <span>
-              {data?.storageMode === 'redis'
-                ? 'Permanent Cloud Database Active (Upstash Redis) — Admin Key, Sub-Admins, prices & customer analytics persist across all devices and deployments.'
-                : 'Persistent Server Storage Active — Admin Key, Sub-Admins, prices & customer analytics are saved on the server.'}
+              {data?.storageMode === 'blob'
+                ? 'Permanent Cloud Storage Active (Vercel Blob Storage) — Product photos, encrypted Admin Key, Sub-Admins, prices & orders persist permanently across all devices.'
+                : data?.storageMode === 'redis'
+                  ? 'Permanent Cloud Database Active (Upstash Redis) — Admin Key, Sub-Admins, prices & customer analytics persist across all devices and deployments.'
+                  : 'Persistent Server Storage Active — Admin Key, Sub-Admins, prices & customer analytics are saved on the server.'}
             </span>
           </div>
         </div>

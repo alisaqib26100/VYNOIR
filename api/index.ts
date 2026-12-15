@@ -6,6 +6,7 @@ import fs from 'fs';
 import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
+import { del, list, put } from '@vercel/blob';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -13,7 +14,7 @@ const __dirname = path.dirname(__filename);
 
 export type AdNetwork = 'adsense' | 'adsterra' | 'custom';
 export type AdSlotId = 'topBanner' | 'midCatalog' | 'beforeFooter' | 'stickyBottom';
-export type StorageMode = 'redis' | 'file' | 'ephemeral_vercel';
+export type StorageMode = 'blob' | 'redis' | 'file' | 'ephemeral_vercel';
 
 export interface ProductRecord {
   id: string;
@@ -431,7 +432,126 @@ function getRedisCredentials(): { url: string; token: string } | null {
   return null;
 }
 
+function getBlobToken(): string {
+  return (process.env.BLOB_READ_WRITE_TOKEN || '').trim();
+}
+
+function getBlobStatePrefix(token: string): string {
+  const tag = crypto
+    .createHmac('sha256', token)
+    .update('vynoir-blob-prefix-v1', 'utf-8')
+    .digest('hex')
+    .slice(0, 24);
+  return `vynoir-state/${tag}/`;
+}
+
+function getBlobStateEncryptionKey(token: string): Buffer {
+  return crypto
+    .createHmac('sha256', token)
+    .update('vynoir-blob-aes-v1', 'utf-8')
+    .digest();
+}
+
+function encryptBlobState(plaintext: string, token: string): string {
+  const key = getBlobStateEncryptionKey(token);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf-8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `vynoir-enc-v1:${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('base64')}`;
+}
+
+function decryptBlobState(payload: string, token: string): string | null {
+  const trimmed = payload.trim();
+  if (!trimmed.startsWith('vynoir-enc-v1:')) return null;
+  const parts = trimmed.split(':');
+  if (parts.length !== 4) return null;
+  const [, ivHex, tagHex, cipherB64] = parts;
+  if (!ivHex || !tagHex || !cipherB64) return null;
+  try {
+    const key = getBlobStateEncryptionKey(token);
+    const iv = Buffer.from(ivHex, 'hex');
+    const authTag = Buffer.from(tagHex, 'hex');
+    const ciphertext = Buffer.from(cipherB64, 'base64');
+    if (iv.length !== 12 || authTag.length !== 16) return null;
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(authTag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return decrypted.toString('utf-8');
+  } catch {
+    return null;
+  }
+}
+
+interface ParsedBlobStateMeta {
+  url: string;
+  pathname: string;
+  seq: number;
+  storeVersion: number;
+  uploadedAtMs: number;
+}
+
+function parseBlobStateEntry(entry: {
+  url: string;
+  pathname: string;
+  uploadedAt: Date | string;
+}): ParsedBlobStateMeta | null {
+  const match = entry.pathname.match(/db-(\d+)-v(\d+)-[a-f0-9]+\.enc$/i);
+  if (!match) return null;
+  const seq = Number(match[1]);
+  const storeVersion = Number(match[2]);
+  if (!Number.isFinite(seq) || !Number.isFinite(storeVersion)) return null;
+  const uploadedAtMs =
+    entry.uploadedAt instanceof Date
+      ? entry.uploadedAt.getTime()
+      : new Date(entry.uploadedAt).getTime() || 0;
+  return {
+    url: entry.url,
+    pathname: entry.pathname,
+    seq,
+    storeVersion,
+    uploadedAtMs,
+  };
+}
+
+function sortBlobStateEntriesDesc(entries: ParsedBlobStateMeta[]): ParsedBlobStateMeta[] {
+  return [...entries].sort((a, b) => {
+    if (b.seq !== a.seq) return b.seq - a.seq;
+    return b.uploadedAtMs - a.uploadedAtMs;
+  });
+}
+
+function isDeletableProductBlobUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    if (!parsed.hostname.toLowerCase().endsWith('.blob.vercel-storage.com')) return false;
+    if (!parsed.pathname.startsWith('/products/')) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function deleteProductBlobIfUnused(imageUrl: string | undefined): Promise<boolean> {
+  if (!imageUrl || !isDeletableProductBlobUrl(imageUrl)) return false;
+  const token = getBlobToken();
+  if (!token) return false;
+  const stillReferenced = storeDb.products.some((p) => p.image === imageUrl);
+  if (stillReferenced) return false;
+  try {
+    await del(imageUrl, { token });
+    return true;
+  } catch (err) {
+    console.error('Failed to delete product image from Vercel Blob:', err);
+    return false;
+  }
+}
+
 export function getStorageMode(): StorageMode {
+  if (getBlobToken()) return 'blob';
   if (getRedisCredentials()) return 'redis';
   if (process.env.VERCEL) return 'ephemeral_vercel';
   return 'file';
@@ -1063,17 +1183,69 @@ function loadStoreDbFromDisk(): StoreDatabase {
 }
 
 let storeDb: StoreDatabase = loadStoreDbFromDisk();
-let lastRedisSyncAt = 0;
-const REDIS_PUBLIC_CACHE_MS = 3000;
+let lastCloudSyncAt = 0;
+let lastBlobStateUrl = '';
+let lastBlobSeq = 0;
+const CLOUD_PUBLIC_CACHE_MS = 3000;
+
+async function listSortedBlobStates(token: string): Promise<ParsedBlobStateMeta[]> {
+  const prefix = getBlobStatePrefix(token);
+  const { blobs } = await list({ prefix, limit: 50, token });
+  const parsed: ParsedBlobStateMeta[] = [];
+  for (const b of blobs) {
+    const meta = parseBlobStateEntry(b);
+    if (meta) parsed.push(meta);
+  }
+  return sortBlobStateEntriesDesc(parsed);
+}
 
 async function ensureStoreLoaded(forceFresh = false): Promise<StoreDatabase> {
+  const blobToken = getBlobToken();
+  if (blobToken) {
+    const now = Date.now();
+    if (!forceFresh && lastCloudSyncAt > 0 && now - lastCloudSyncAt < CLOUD_PUBLIC_CACHE_MS) {
+      return storeDb;
+    }
+
+    try {
+      const sorted = await listSortedBlobStates(blobToken);
+      const newest = sorted[0];
+      if (!newest) {
+        lastCloudSyncAt = Date.now();
+        return storeDb;
+      }
+      if (newest.seq > lastBlobSeq) {
+        lastBlobSeq = newest.seq;
+      }
+      if (newest.url === lastBlobStateUrl) {
+        lastCloudSyncAt = Date.now();
+        return storeDb;
+      }
+
+      const res = await fetch(newest.url, { cache: 'no-store' });
+      if (res.ok) {
+        const encryptedPayload = await res.text();
+        const decryptedJson = decryptBlobState(encryptedPayload, blobToken);
+        if (decryptedJson) {
+          storeDb = hydrateStoreDb(JSON.parse(decryptedJson) as Partial<StoreDatabase>);
+          lastBlobStateUrl = newest.url;
+          lastCloudSyncAt = Date.now();
+        }
+      }
+    } catch (err) {
+      console.error('Vercel Blob store read fallback to memory:', err);
+    }
+
+    return storeDb;
+  }
+
   const redis = getRedisCredentials();
   if (!redis) {
     return storeDb;
   }
 
   const now = Date.now();
-  if (!forceFresh && lastRedisSyncAt > 0 && now - lastRedisSyncAt < REDIS_PUBLIC_CACHE_MS) {
+  if (!forceFresh && lastCloudSyncAt > 0 && now - lastCloudSyncAt < CLOUD_PUBLIC_CACHE_MS) {
     return storeDb;
   }
 
@@ -1091,7 +1263,7 @@ async function ensureStoreLoaded(forceFresh = false): Promise<StoreDatabase> {
       if (typeof data.result === 'string' && data.result.trim()) {
         storeDb = hydrateStoreDb(JSON.parse(data.result) as Partial<StoreDatabase>);
       }
-      lastRedisSyncAt = Date.now();
+      lastCloudSyncAt = Date.now();
     }
   } catch (err) {
     console.error('Upstash Redis read fallback to memory:', err);
@@ -1135,6 +1307,20 @@ function broadcastStorefrontUpdate(): void {
 }
 
 async function readLatestStoreVersion(): Promise<number> {
+  const blobToken = getBlobToken();
+  if (blobToken) {
+    try {
+      const sorted = await listSortedBlobStates(blobToken);
+      const newest = sorted[0];
+      if (newest && newest.storeVersion > 0) {
+        return newest.storeVersion;
+      }
+    } catch {
+      // Fall back to in-memory version
+    }
+    return storeDb.storeVersion || 1;
+  }
+
   const redis = getRedisCredentials();
   if (!redis) {
     return storeDb.storeVersion || 1;
@@ -1170,9 +1356,42 @@ async function persistStoreDb(bumpStoreVersion = false): Promise<void> {
   }
 
   const serialized = JSON.stringify(storeDb);
+  const blobToken = getBlobToken();
   const redis = getRedisCredentials();
 
-  if (redis) {
+  if (blobToken) {
+    try {
+      const seq = Math.max(Date.now(), lastBlobSeq + 1);
+      lastBlobSeq = seq;
+      const prefix = getBlobStatePrefix(blobToken);
+      const pathname = `${prefix}db-${seq}-v${storeDb.storeVersion || 1}-${crypto
+        .randomBytes(4)
+        .toString('hex')}.enc`;
+      const encrypted = encryptBlobState(serialized, blobToken);
+      const blob = await put(pathname, encrypted, {
+        access: 'public',
+        addRandomSuffix: false,
+        contentType: 'text/plain; charset=utf-8',
+        cacheControlMaxAge: 60,
+        token: blobToken,
+      });
+      lastBlobStateUrl = blob.url;
+      lastCloudSyncAt = Date.now();
+
+      // Prune older encrypted state snapshots, keeping newest 2 so concurrent readers never 404
+      try {
+        const sorted = await listSortedBlobStates(blobToken);
+        const staleUrls = sorted.slice(2).map((entry) => entry.url);
+        if (staleUrls.length > 0) {
+          await del(staleUrls, { token: blobToken });
+        }
+      } catch {
+        // Non-fatal cleanup error
+      }
+    } catch (err) {
+      console.error('Failed to persist VYNOIR store to Vercel Blob:', err);
+    }
+  } else if (redis) {
     try {
       const res = await fetch(redis.url, {
         method: 'POST',
@@ -1183,7 +1402,7 @@ async function persistStoreDb(bumpStoreVersion = false): Promise<void> {
         body: JSON.stringify(['SET', REDIS_STORE_KEY, serialized]),
       });
       if (res.ok) {
-        lastRedisSyncAt = Date.now();
+        lastCloudSyncAt = Date.now();
         if (bumpStoreVersion) {
           // Write version AFTER store data so every domain/instance reads committed state
           await fetch(redis.url, {
@@ -1212,7 +1431,7 @@ async function persistStoreDb(bumpStoreVersion = false): Promise<void> {
     fs.writeFileSync(tempFile, JSON.stringify(storeDb, null, 2), 'utf-8');
     fs.renameSync(tempFile, STORE_FILE);
   } catch (err) {
-    if (!redis) {
+    if (!blobToken && !redis) {
       console.error('Failed to persist VYNOIR store database to disk:', err);
     }
   }
@@ -1308,7 +1527,40 @@ function normalizeImageMime(
   return null;
 }
 
-async function persistUploadedDataUrl(imageValue: string): Promise<string> {
+function extensionForImageMime(
+  mime: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+): string {
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/webp') return 'webp';
+  if (mime === 'image/gif') return 'gif';
+  return 'jpg';
+}
+
+function sanitizeProductBlobPath(
+  productId: string,
+  fileName: string,
+  mime: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+): string {
+  const safeId =
+    productId
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 64) || 'new';
+  const ext = extensionForImageMime(mime);
+  const baseRaw = path.basename(fileName || `photo.${ext}`);
+  const stem = baseRaw
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+  const safeFileName = `${stem || 'photo'}.${ext}`;
+  return `products/${safeId}-${Date.now()}-${safeFileName}`;
+}
+
+async function persistUploadedDataUrl(
+  imageValue: string,
+  options?: { productId?: string; fileName?: string; maxBytes?: number }
+): Promise<string> {
   const trimmed = imageValue.trim();
   const match = trimmed.match(
     /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/i
@@ -1319,12 +1571,36 @@ async function persistUploadedDataUrl(imageValue: string): Promise<string> {
   const base64Data = match[2];
   if (!mime || !base64Data) return trimmed;
 
+  const maxBytes = options?.maxBytes ?? 3 * 1024 * 1024;
   const rawBuffer = Buffer.from(base64Data, 'base64');
-  if (rawBuffer.length === 0 || rawBuffer.length > 650_000) {
+  if (rawBuffer.length === 0 || rawBuffer.length > maxBytes) {
+    throw new Error(
+      `Uploaded image exceeds maximum size (${Math.round(maxBytes / (1024 * 1024))} MB).`
+    );
+  }
+
+  // Priority 1: Upload directly to Vercel Blob Storage (permanent https://...blob.vercel-storage.com/... URL)
+  const blobToken = getBlobToken();
+  if (blobToken) {
+    const pathname = sanitizeProductBlobPath(
+      options?.productId || 'new',
+      options?.fileName || `photo.${extensionForImageMime(mime)}`,
+      mime
+    );
+    const blob = await put(pathname, rawBuffer, {
+      access: 'public',
+      addRandomSuffix: false,
+      contentType: mime,
+      token: blobToken,
+    });
+    return blob.url;
+  }
+
+  if (rawBuffer.length > 650_000) {
     throw new Error('Uploaded image exceeds maximum size (650 KB after compression).');
   }
 
-  // On ephemeral Vercel without Redis, keep the compact optimized data URL embedded
+  // On ephemeral Vercel without Blob or Redis, keep the compact optimized data URL embedded
   // directly in the product record so it never 404s on another serverless instance.
   const redis = getRedisCredentials();
   if (!redis && process.env.VERCEL) {
@@ -1674,7 +1950,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
   const app = express();
 
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   // =========================================================================
   // PUBLIC STOREFRONT & VERIFICATION ROUTES
@@ -2649,6 +2925,120 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
   });
 
   // =========================================================================
+  // PROTECTED PRODUCT IMAGE UPLOAD & DELETE (VERCEL BLOB STORAGE)
+  // Pathname format: products/{productId}-{Date.now()}-{fileName}
+  // =========================================================================
+
+  app.post(
+    '/api/upload',
+    requireAdminPermission('manageProducts'),
+    async (req: AuthenticatedRequest, res) => {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
+      const productId = typeof body.productId === 'string' ? body.productId.trim() : 'new';
+      const fileName = typeof body.fileName === 'string' ? body.fileName.trim() : 'photo.webp';
+
+      const match = dataUrl.match(
+        /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/i
+      );
+      if (!match) {
+        res.status(400).json({ error: 'Only PNG, JPG, WebP, or GIF images are allowed.' });
+        return;
+      }
+
+      const mime = normalizeImageMime(match[1]);
+      const base64Data = match[2];
+      if (!mime || !base64Data) {
+        res.status(400).json({ error: 'Unsupported image format.' });
+        return;
+      }
+
+      const rawBuffer = Buffer.from(base64Data, 'base64');
+      if (rawBuffer.length === 0 || rawBuffer.length > 3 * 1024 * 1024) {
+        res.status(400).json({ error: 'Image must be smaller than 3 MB.' });
+        return;
+      }
+
+      const blobToken = getBlobToken();
+      const pathname = sanitizeProductBlobPath(productId, fileName, mime);
+
+      if (blobToken) {
+        try {
+          const blob = await put(pathname, rawBuffer, {
+            access: 'public',
+            addRandomSuffix: false,
+            contentType: mime,
+            token: blobToken,
+          });
+          res.status(201).json({
+            url: blob.url,
+            pathname: blob.pathname,
+            storage: 'blob',
+          });
+          return;
+        } catch (err) {
+          console.error('Vercel Blob image upload failed:', err);
+          res.status(502).json({
+            error: 'Image could not be uploaded to Vercel Blob Storage. Please try again.',
+          });
+          return;
+        }
+      }
+
+      // Fallback when BLOB_READ_WRITE_TOKEN is not configured (e.g. local dev server)
+      try {
+        const fallbackUrl = await persistUploadedDataUrl(dataUrl, {
+          productId,
+          fileName,
+          maxBytes: 650_000,
+        });
+        res.status(201).json({
+          url: fallbackUrl,
+          pathname,
+          storage: getStorageMode(),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Could not store uploaded image.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/upload',
+    requireAdminPermission('manageProducts'),
+    async (req: AuthenticatedRequest, res) => {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const imageUrl = typeof body.url === 'string' ? body.url.trim() : '';
+
+      if (!imageUrl) {
+        res.status(400).json({ error: 'Missing image URL to delete.' });
+        return;
+      }
+
+      if (!isDeletableProductBlobUrl(imageUrl)) {
+        res.status(400).json({ error: 'Only uploaded product Blob URLs can be deleted.' });
+        return;
+      }
+
+      const blobToken = getBlobToken();
+      if (!blobToken) {
+        res.json({ ok: true, deleted: false });
+        return;
+      }
+
+      try {
+        await del(imageUrl, { token: blobToken });
+        res.json({ ok: true, deleted: true });
+      } catch (err) {
+        console.error('Vercel Blob delete failed:', err);
+        res.status(502).json({ error: 'Failed to delete image from Vercel Blob Storage.' });
+      }
+    }
+  );
+
+  // =========================================================================
   // PROTECTED PRODUCT ROUTES (SUPER ADMIN OR SUB-ADMIN WITH manageProducts)
   // =========================================================================
 
@@ -2686,9 +3076,13 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       return;
     }
 
+    const newProductId = `vynoir-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
     let persistedImageUrl = image;
     try {
-      persistedImageUrl = await persistUploadedDataUrl(image);
+      persistedImageUrl = await persistUploadedDataUrl(image, {
+        productId: newProductId,
+        fileName: 'product.webp',
+      });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Uploaded image could not be saved.',
@@ -2697,7 +3091,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     }
 
     const created: ProductRecord = {
-      id: `vynoir-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      id: newProductId,
       name,
       price,
       category,
@@ -2763,7 +3157,10 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
 
       let persistedImageUrl = image;
       try {
-        persistedImageUrl = await persistUploadedDataUrl(image);
+        persistedImageUrl = await persistUploadedDataUrl(image, {
+          productId,
+          fileName: 'product.webp',
+        });
       } catch (err) {
         res.status(400).json({
           error: err instanceof Error ? err.message : 'Uploaded image could not be saved.',
@@ -2771,6 +3168,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
         return;
       }
 
+      const previousImageUrl = existing.image;
       const updated: ProductRecord = {
         ...existing,
         name,
@@ -2786,6 +3184,9 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
 
       storeDb.products[index] = updated;
       await persistStoreDb(true);
+      if (previousImageUrl !== persistedImageUrl) {
+        await deleteProductBlobIfUnused(previousImageUrl);
+      }
       res.json({
         product: updated,
         products: storeDb.products,
@@ -2816,13 +3217,14 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     requireAdminPermission('manageProducts'),
     async (req: AuthenticatedRequest, res) => {
       const productId = String(req.params.id || '').trim();
-      const before = storeDb.products.length;
-      storeDb.products = storeDb.products.filter((p) => p.id !== productId);
-      if (storeDb.products.length === before) {
+      const target = storeDb.products.find((p) => p.id === productId);
+      if (!target) {
         res.status(404).json({ error: 'Product not found.' });
         return;
       }
+      storeDb.products = storeDb.products.filter((p) => p.id !== productId);
       await persistStoreDb(true);
+      await deleteProductBlobIfUnused(target.image);
       res.json({ products: storeDb.products, version: storeDb.storeVersion });
     }
   );

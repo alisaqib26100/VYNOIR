@@ -385,33 +385,50 @@ function createEmptyAnalytics(): AnalyticsSummary {
   };
 }
 
-function getRedisCredentials(): { url: string; token: string } | null {
-  const rawUrl = (
-    process.env.UPSTASH_REDIS_REST_URL ||
-    process.env.KV_REST_API_URL ||
-    process.env.STORAGE_REST_API_URL ||
-    ''
-  )
-    .trim()
-    .replace(/\/+$/, '');
-  const token = (
-    process.env.UPSTASH_REDIS_REST_TOKEN ||
-    process.env.KV_REST_API_TOKEN ||
-    process.env.STORAGE_REST_API_TOKEN ||
-    ''
-  ).trim();
-  if (!rawUrl || !token) {
-    return null;
-  }
+function parseValidRedisPair(rawUrl: string, rawToken: string): { url: string; token: string } | null {
+  const url = rawUrl.trim().replace(/\/+$/, '');
+  const token = rawToken.trim();
+  if (!url || !token) return null;
   try {
-    const parsed = new URL(rawUrl);
+    const parsed = new URL(url);
     if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !parsed.hostname) {
       return null;
     }
-    return { url: rawUrl, token };
+    return { url, token };
   } catch {
     return null;
   }
+}
+
+function getRedisCredentials(): { url: string; token: string } | null {
+  const directCandidates: Array<[string | undefined, string | undefined]> = [
+    [process.env.UPSTASH_REDIS_REST_URL, process.env.UPSTASH_REDIS_REST_TOKEN],
+    [process.env.KV_REST_API_URL, process.env.KV_REST_API_TOKEN],
+    [process.env.STORAGE_REST_API_URL, process.env.STORAGE_REST_API_TOKEN],
+    [process.env.REDIS_REST_API_URL, process.env.REDIS_REST_API_TOKEN],
+  ];
+  for (const [u, t] of directCandidates) {
+    if (u && t) {
+      const valid = parseValidRedisPair(u, t);
+      if (valid) return valid;
+    }
+  }
+
+  // Auto-detect custom-prefix Vercel Marketplace Upstash/KV variables (e.g. VYNOIR_KV_REST_API_URL)
+  for (const key of Object.keys(process.env)) {
+    if (key.endsWith('_REST_API_URL')) {
+      const tokenKey = `${key.slice(0, -'_REST_API_URL'.length)}_REST_API_TOKEN`;
+      const valid = parseValidRedisPair(process.env[key] || '', process.env[tokenKey] || '');
+      if (valid) return valid;
+    }
+    if (key.endsWith('_REDIS_REST_URL')) {
+      const tokenKey = `${key.slice(0, -'_REDIS_REST_URL'.length)}_REDIS_REST_TOKEN`;
+      const valid = parseValidRedisPair(process.env[key] || '', process.env[tokenKey] || '');
+      if (valid) return valid;
+    }
+  }
+
+  return null;
 }
 
 export function getStorageMode(): StorageMode {
@@ -560,7 +577,14 @@ function verifyHashedSecret(plain: string, stored: string): boolean {
 
 
 function getEnvAdminKey(): string {
-  return (process.env.ADMIN_KEY || process.env.VYNOIR_ADMIN_KEY || '').trim();
+  return (
+    process.env.ADMIN_KEY ||
+    process.env.VYNOIR_ADMIN_KEY ||
+    process.env.MAIN_ADMIN_KEY ||
+    process.env.ADMIN_PASSCODE ||
+    process.env.ADMIN_PASSWORD ||
+    ''
+  ).trim();
 }
 
 function isAdminKeyConfigured(): boolean {
@@ -2312,7 +2336,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     await ensureStoreLoaded(true);
     const storageMode = getStorageMode();
     const configured = isAdminKeyConfigured();
-    res.setHeader('Cache-Control', 'no-store');
+    setNoCacheHeaders(res);
     res.json({
       mainAdminAuthMode: 'key',
       adminKeyConfigured: configured,
@@ -2325,7 +2349,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
   // Silent session restore from HttpOnly cookie (returns HTTP 200 even when logged out — zero noisy 401s)
   app.get('/api/admin/session', async (req, res) => {
     await ensureStoreLoaded(true);
-    res.setHeader('Cache-Control', 'no-store');
+    setNoCacheHeaders(res);
 
     const cookieToken = parseCookieValue(req, ADMIN_SESSION_COOKIE);
     if (!cookieToken) {

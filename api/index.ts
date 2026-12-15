@@ -6,7 +6,14 @@ import fs from 'fs';
 import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
-import { del, list, put } from '@vercel/blob';
+import {
+  BlobAccessError,
+  BlobStoreNotFoundError,
+  BlobStoreSuspendedError,
+  del,
+  list,
+  put,
+} from '@vercel/blob';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -30,6 +37,11 @@ export interface ProductRecord {
   createdAt: string;
 }
 
+export interface CityDeliveryChargeRecord {
+  city: string;
+  charge: number;
+}
+
 export interface StoreSettingsRecord {
   whatsappNumber: string;
   bankName: string;
@@ -40,6 +52,9 @@ export interface StoreSettingsRecord {
   instagramHandle: string;
   email: string;
   city: string;
+  cityDeliveryCharges?: CityDeliveryChargeRecord[];
+  defaultDeliveryCharge?: number;
+  freeDeliveryThreshold?: number;
 }
 
 export interface AdSlotRecord {
@@ -246,6 +261,41 @@ interface CustomerAuthenticatedRequest extends Request {
 
 const VYNOIR_BOTTLE_PATH = '/assets/aistudio/IMG-20261107-WA0001_dadc5239.jpg';
 
+const DEFAULT_CITY_DELIVERY_CHARGES: CityDeliveryChargeRecord[] = [
+  { city: 'Lahore', charge: 200 },
+  { city: 'Karachi', charge: 250 },
+  { city: 'Islamabad', charge: 250 },
+  { city: 'Rawalpindi', charge: 250 },
+  { city: 'Faisalabad', charge: 250 },
+  { city: 'Multan', charge: 250 },
+  { city: 'Peshawar', charge: 300 },
+  { city: 'Quetta', charge: 350 },
+  { city: 'Sialkot', charge: 250 },
+  { city: 'Gujranwala', charge: 250 },
+  { city: 'Hyderabad', charge: 250 },
+];
+
+function sanitizeCityDeliveryCharges(input: unknown): CityDeliveryChargeRecord[] {
+  if (!Array.isArray(input)) {
+    return DEFAULT_CITY_DELIVERY_CHARGES.map((c) => ({ ...c }));
+  }
+  const seen = new Set<string>();
+  const result: CityDeliveryChargeRecord[] = [];
+  for (const item of input) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as { city?: unknown; charge?: unknown };
+    const city = typeof raw.city === 'string' ? raw.city.trim().slice(0, 60) : '';
+    const charge = Math.round(Number(raw.charge));
+    if (!city || !Number.isFinite(charge) || charge < 0 || charge > 100_000) continue;
+    const key = city.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({ city, charge });
+    if (result.length >= 100) break;
+  }
+  return result;
+}
+
 const DEFAULT_SETTINGS: StoreSettingsRecord = {
   whatsappNumber: '03027274010',
   bankName: 'UBL (United Bank Limited)',
@@ -256,6 +306,9 @@ const DEFAULT_SETTINGS: StoreSettingsRecord = {
   instagramHandle: 'vynoir.perfume',
   email: 'concierge@vynoir.store',
   city: 'Lahore · Karachi · Islamabad',
+  cityDeliveryCharges: DEFAULT_CITY_DELIVERY_CHARGES.map((c) => ({ ...c })),
+  defaultDeliveryCharge: 250,
+  freeDeliveryThreshold: 10000,
 };
 
 const DEFAULT_PRODUCTS: ProductRecord[] = [
@@ -432,8 +485,71 @@ function getRedisCredentials(): { url: string; token: string } | null {
   return null;
 }
 
+let rejectedBlobTokenHash = '';
+
+function normalizeBlobTokenRaw(raw: string | undefined): string {
+  if (!raw) return '';
+  let cleaned = raw.trim();
+  if (/^BLOB_READ_WRITE_TOKEN\s*=/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^BLOB_READ_WRITE_TOKEN\s*=/i, '').trim();
+  }
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned;
+}
+
+function hashTokenFingerprint(token: string): string {
+  return crypto.createHash('sha256').update(token, 'utf-8').digest('hex');
+}
+
 function getBlobToken(): string {
-  return (process.env.BLOB_READ_WRITE_TOKEN || '').trim();
+  const cleaned = normalizeBlobTokenRaw(process.env.BLOB_READ_WRITE_TOKEN);
+  if (!cleaned) return '';
+  // Genuine Vercel Blob tokens always follow vercel_blob_rw_<storeId>_<secret>
+  if (!/^vercel_blob_rw_[A-Za-z0-9]+_[A-Za-z0-9_-]{10,}$/.test(cleaned)) {
+    return '';
+  }
+  if (rejectedBlobTokenHash && hashTokenFingerprint(cleaned) === rejectedBlobTokenHash) {
+    return '';
+  }
+  return cleaned;
+}
+
+function isBlobAuthError(err: unknown): boolean {
+  if (
+    err instanceof BlobAccessError ||
+    err instanceof BlobStoreNotFoundError ||
+    err instanceof BlobStoreSuspendedError
+  ) {
+    return true;
+  }
+  const name = err && typeof err === 'object' && 'name' in err ? String(err.name) : '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    name === 'BlobAccessError' ||
+    name === 'BlobStoreNotFoundError' ||
+    name === 'BlobStoreSuspendedError' ||
+    /access denied|valid token|store not found|store suspended/i.test(msg)
+  );
+}
+
+function handleBlobError(err: unknown, token: string, context: string): boolean {
+  if (isBlobAuthError(err)) {
+    const fp = hashTokenFingerprint(token);
+    if (rejectedBlobTokenHash !== fp) {
+      rejectedBlobTokenHash = fp;
+      console.warn(
+        `Vercel Blob token was rejected during ${context}; falling back to local/secondary storage until a valid BLOB_READ_WRITE_TOKEN is configured.`
+      );
+    }
+    return true;
+  }
+  console.warn(`Vercel Blob ${context} fallback:`, err instanceof Error ? err.message : String(err));
+  return false;
 }
 
 function getBlobStatePrefix(token: string): string {
@@ -545,7 +661,7 @@ async function deleteProductBlobIfUnused(imageUrl: string | undefined): Promise<
     await del(imageUrl, { token });
     return true;
   } catch (err) {
-    console.error('Failed to delete product image from Vercel Blob:', err);
+    handleBlobError(err, token, 'image delete');
     return false;
   }
 }
@@ -1233,10 +1349,16 @@ async function ensureStoreLoaded(forceFresh = false): Promise<StoreDatabase> {
         }
       }
     } catch (err) {
-      console.error('Vercel Blob store read fallback to memory:', err);
+      const authFailed = handleBlobError(err, blobToken, 'store read');
+      if (!authFailed) {
+        return storeDb;
+      }
+      // Fall through seamlessly to Redis / local disk when Blob token is rejected
     }
 
-    return storeDb;
+    if (getBlobToken()) {
+      return storeDb;
+    }
   }
 
   const redis = getRedisCredentials();
@@ -1315,10 +1437,12 @@ async function readLatestStoreVersion(): Promise<number> {
       if (newest && newest.storeVersion > 0) {
         return newest.storeVersion;
       }
-    } catch {
-      // Fall back to in-memory version
+    } catch (err) {
+      handleBlobError(err, blobToken, 'version check');
     }
-    return storeDb.storeVersion || 1;
+    if (getBlobToken()) {
+      return storeDb.storeVersion || 1;
+    }
   }
 
   const redis = getRedisCredentials();
@@ -1389,9 +1513,10 @@ async function persistStoreDb(bumpStoreVersion = false): Promise<void> {
         // Non-fatal cleanup error
       }
     } catch (err) {
-      console.error('Failed to persist VYNOIR store to Vercel Blob:', err);
+      handleBlobError(err, blobToken, 'store write');
     }
-  } else if (redis) {
+  }
+  if (!getBlobToken() && redis) {
     try {
       const res = await fetch(redis.url, {
         method: 'POST',
@@ -1587,13 +1712,21 @@ async function persistUploadedDataUrl(
       options?.fileName || `photo.${extensionForImageMime(mime)}`,
       mime
     );
-    const blob = await put(pathname, rawBuffer, {
-      access: 'public',
-      addRandomSuffix: false,
-      contentType: mime,
-      token: blobToken,
-    });
-    return blob.url;
+    try {
+      const blob = await put(pathname, rawBuffer, {
+        access: 'public',
+        addRandomSuffix: false,
+        contentType: mime,
+        token: blobToken,
+      });
+      return blob.url;
+    } catch (err) {
+      const authFailed = handleBlobError(err, blobToken, 'image upload');
+      if (!authFailed) {
+        throw err;
+      }
+      // Fall through cleanly to Redis / local disk fallback
+    }
   }
 
   if (rawBuffer.length > 650_000) {
@@ -2977,15 +3110,18 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
           });
           return;
         } catch (err) {
-          console.error('Vercel Blob image upload failed:', err);
-          res.status(502).json({
-            error: 'Image could not be uploaded to Vercel Blob Storage. Please try again.',
-          });
-          return;
+          const authFailed = handleBlobError(err, blobToken, 'image upload');
+          if (!authFailed) {
+            res.status(502).json({
+              error: 'Image could not be uploaded to Vercel Blob Storage. Please try again.',
+            });
+            return;
+          }
+          // Token was rejected — fall through cleanly to local/Redis storage fallback
         }
       }
 
-      // Fallback when BLOB_READ_WRITE_TOKEN is not configured (e.g. local dev server)
+      // Fallback when BLOB_READ_WRITE_TOKEN is not configured or rejected (e.g. local dev server)
       try {
         const fallbackUrl = await persistUploadedDataUrl(dataUrl, {
           productId,
@@ -3032,7 +3168,11 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
         await del(imageUrl, { token: blobToken });
         res.json({ ok: true, deleted: true });
       } catch (err) {
-        console.error('Vercel Blob delete failed:', err);
+        const authFailed = handleBlobError(err, blobToken, 'image delete');
+        if (authFailed) {
+          res.json({ ok: true, deleted: false });
+          return;
+        }
         res.status(502).json({ error: 'Failed to delete image from Vercel Blob Storage.' });
       }
     }
@@ -3539,6 +3679,29 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       return;
     }
 
+    const hasCityCharges = Array.isArray(body.cityDeliveryCharges);
+    const nextCityCharges = hasCityCharges
+      ? sanitizeCityDeliveryCharges(body.cityDeliveryCharges)
+      : storeDb.settings.cityDeliveryCharges || DEFAULT_CITY_DELIVERY_CHARGES.map((c) => ({ ...c }));
+
+    const rawDefaultCharge = Number(body.defaultDeliveryCharge);
+    const nextDefaultCharge =
+      body.defaultDeliveryCharge !== undefined &&
+      Number.isFinite(rawDefaultCharge) &&
+      rawDefaultCharge >= 0 &&
+      rawDefaultCharge <= 100_000
+        ? Math.round(rawDefaultCharge)
+        : storeDb.settings.defaultDeliveryCharge ?? 250;
+
+    const rawFreeThreshold = Number(body.freeDeliveryThreshold);
+    const nextFreeThreshold =
+      body.freeDeliveryThreshold !== undefined &&
+      Number.isFinite(rawFreeThreshold) &&
+      rawFreeThreshold >= 0 &&
+      rawFreeThreshold <= 1_000_000
+        ? Math.round(rawFreeThreshold)
+        : storeDb.settings.freeDeliveryThreshold ?? 10000;
+
     storeDb.settings = {
       whatsappNumber,
       bankName,
@@ -3559,6 +3722,9 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
         typeof body.city === 'string'
           ? body.city.trim().slice(0, 120)
           : storeDb.settings.city,
+      cityDeliveryCharges: nextCityCharges,
+      defaultDeliveryCharge: nextDefaultCharge,
+      freeDeliveryThreshold: nextFreeThreshold,
     };
 
     await persistStoreDb(true);

@@ -23,19 +23,26 @@ import {
   ShieldCheck,
   Tag,
   Trash2,
+  Truck,
   Upload,
   UserCheck,
   Users,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { formatPKR, VYNOIR_BOTTLE_PATH, VYNOIR_LOGO_PATH } from '../data/defaults';
+import {
+  DEFAULT_CITY_DELIVERY_CHARGES,
+  formatPKR,
+  VYNOIR_BOTTLE_PATH,
+  VYNOIR_LOGO_PATH,
+} from '../data/defaults';
 import {
   AdConfig,
   AdminAnalyticsPayload,
   AdminCustomersPayload,
   AdminSession,
   ChatThreadSummary,
+  CityDeliveryCharge,
   Product,
   StoreSettings,
   SubAdmin,
@@ -106,7 +113,15 @@ interface AdminDashboardProps {
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
-type AdminTab = 'products' | 'customers' | 'messages' | 'analytics' | 'ads' | 'subadmins' | 'security';
+type AdminTab =
+  | 'products'
+  | 'delivery'
+  | 'customers'
+  | 'messages'
+  | 'analytics'
+  | 'ads'
+  | 'subadmins'
+  | 'security';
 
 const PRESET_CATEGORIES = ['Oud', 'Oriental', 'Amber', 'Fresh', 'Woody', 'Floral', 'Limited'];
 const PRESET_SIZES = ['30 ml', '50 ml', '100 ml', '150 ml'];
@@ -232,6 +247,22 @@ export function AdminDashboard({
   const [cityInput, setCityInput] = useState(settings.city);
   const [savingSettings, setSavingSettings] = useState(false);
 
+  // Per-City Delivery Charges State (Main Admin Only)
+  const [cityChargesList, setCityChargesList] = useState<CityDeliveryCharge[]>(
+    settings.cityDeliveryCharges && settings.cityDeliveryCharges.length > 0
+      ? settings.cityDeliveryCharges
+      : DEFAULT_CITY_DELIVERY_CHARGES
+  );
+  const [defaultDeliveryInput, setDefaultDeliveryInput] = useState(
+    String(settings.defaultDeliveryCharge ?? 250)
+  );
+  const [freeThresholdInput, setFreeThresholdInput] = useState(
+    String(settings.freeDeliveryThreshold ?? 10000)
+  );
+  const [newCityNameInput, setNewCityNameInput] = useState('');
+  const [newCityChargeInput, setNewCityChargeInput] = useState('250');
+  const [savingDelivery, setSavingDelivery] = useState(false);
+
   // Change Main Admin Key State
   const [currentKeyInput, setCurrentKeyInput] = useState('');
   const [newKeyInput, setNewKeyInput] = useState('');
@@ -278,6 +309,13 @@ export function AdminDashboard({
     setInstagramInput(settings.instagramHandle);
     setEmailInput(settings.email);
     setCityInput(settings.city);
+    setCityChargesList(
+      settings.cityDeliveryCharges && settings.cityDeliveryCharges.length > 0
+        ? settings.cityDeliveryCharges.map((c) => ({ ...c }))
+        : DEFAULT_CITY_DELIVERY_CHARGES.map((c) => ({ ...c }))
+    );
+    setDefaultDeliveryInput(String(settings.defaultDeliveryCharge ?? 250));
+    setFreeThresholdInput(String(settings.freeDeliveryThreshold ?? 10000));
   }, [settings]);
 
   useEffect(() => {
@@ -761,6 +799,21 @@ export function AdminDashboard({
                 >
                   <Package className="h-3.5 w-3.5" />
                   <span>Products &amp; Prices ({products.length})</span>
+                </button>
+              )}
+
+              {isMainAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('delivery')}
+                  className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === 'delivery'
+                      ? 'bg-[#C9A45C] text-[#060607]'
+                      : 'text-[#9D968B] hover:text-[#F5F1E8]'
+                  }`}
+                >
+                  <Truck className="h-3.5 w-3.5" />
+                  <span>Delivery Charges ({cityChargesList.length})</span>
                 </button>
               )}
 
@@ -1308,6 +1361,221 @@ export function AdminDashboard({
                         ))}
                       </div>
                     )}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB: PER-CITY DELIVERY CHARGES (MAIN ADMIN ONLY) */}
+              {activeTab === 'delivery' && isMainAdmin && (
+                <div className="mx-auto max-w-3xl space-y-6">
+                  <div className="border border-[#1E1C17] bg-[#0D0D10] p-5 sm:p-6">
+                    <div className="flex items-center gap-2.5">
+                      <Truck className="h-5 w-5 text-[#C9A45C]" />
+                      <h3 className="font-serif text-2xl font-medium text-[#F5F1E8]">
+                        City Delivery Charges
+                      </h3>
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-[#9D968B]">
+                      Har city ke alag delivery charges (PKR) set karein. Customer jab checkout me
+                      apna city select karega, wahi delivery charge automatically total me add ho
+                      jayega. Kisi city me Free Delivery rakhni ho to charge <strong className="text-[#F5F1E8]">0</strong> kar dein.
+                    </p>
+
+                    {/* Add New City Row */}
+                    <div className="mt-5 grid grid-cols-1 gap-3 border border-[#24211B] bg-[#08080A] p-4 sm:grid-cols-12 sm:items-end">
+                      <div className="sm:col-span-6">
+                        <label className="block text-xs font-medium text-[#CFC8BC]">
+                          Add New City
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={60}
+                          value={newCityNameInput}
+                          onChange={(e) => setNewCityNameInput(e.target.value)}
+                          placeholder="e.g. Bahawalpur, Abbottabad, Gujrat..."
+                          className="mt-1.5 min-h-[40px] w-full border border-[#26231D] bg-[#0D0D10] px-3 py-2 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="block text-xs font-medium text-[#CFC8BC]">
+                          Charge (PKR)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100000}
+                          value={newCityChargeInput}
+                          onChange={(e) => setNewCityChargeInput(e.target.value)}
+                          placeholder="250"
+                          className="mt-1.5 min-h-[40px] w-full border border-[#26231D] bg-[#0D0D10] px-3 py-2 text-sm text-[#F5F1E8] tabular-nums placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cleanCity = newCityNameInput.trim().slice(0, 60);
+                            const numericCharge = Math.round(Number(newCityChargeInput));
+                            if (!cleanCity) {
+                              onNotify('error', 'City name required', 'Please enter a city name.');
+                              return;
+                            }
+                            if (!Number.isFinite(numericCharge) || numericCharge < 0 || numericCharge > 100000) {
+                              onNotify('error', 'Invalid charge', 'Enter 0 or a valid PKR amount.');
+                              return;
+                            }
+                            if (
+                              cityChargesList.some(
+                                (item) => item.city.toLowerCase() === cleanCity.toLowerCase()
+                              )
+                            ) {
+                              onNotify(
+                                'error',
+                                'City already exists',
+                                `${cleanCity} pehle se list me maujood hai. Uska rate neeche se edit kar lein.`
+                              );
+                              return;
+                            }
+                            setCityChargesList((prev) => [
+                              ...prev,
+                              { city: cleanCity, charge: numericCharge },
+                            ]);
+                            setNewCityNameInput('');
+                            setNewCityChargeInput('250');
+                          }}
+                          className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 border border-[#C9A45C] bg-[#C9A45C]/15 px-4 py-2 text-xs font-semibold tracking-wider text-[#E2C587] transition-colors hover:bg-[#C9A45C] hover:text-[#060607] cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Add City</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Editable Per-City Charges List */}
+                    <div className="mt-5 divide-y divide-[#1A1814] border border-[#1E1C17] bg-[#08080A]">
+                      {cityChargesList.length === 0 ? (
+                        <p className="p-6 text-center text-xs text-[#9D968B]">
+                          No cities added yet. Add a city above to set custom delivery charges.
+                        </p>
+                      ) : (
+                        cityChargesList.map((entry, idx) => (
+                          <div
+                            key={`${entry.city}-${idx}`}
+                            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-medium text-[#F5F1E8]">{entry.city}</p>
+                              <p className="text-[11px] text-[#8A8377] tabular-nums">
+                                {entry.charge === 0 ? 'Free Delivery' : formatPKR(entry.charge)}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-xs text-[#9D968B]">Rs.</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={100000}
+                                aria-label={`Delivery charge for ${entry.city}`}
+                                value={entry.charge}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  const parsed = raw === '' ? 0 : Math.max(0, Math.min(100000, Math.round(Number(raw) || 0)));
+                                  setCityChargesList((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, charge: parsed } : item
+                                    )
+                                  );
+                                }}
+                                className="min-h-[38px] w-28 border border-[#26231D] bg-[#0D0D10] px-3 py-1.5 text-sm text-[#F5F1E8] tabular-nums focus:border-[#C9A45C] focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                aria-label={`Remove ${entry.city}`}
+                                onClick={() =>
+                                  setCityChargesList((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                className="inline-flex h-[38px] w-[38px] items-center justify-center border border-[#26231D] text-[#9D968B] transition-colors hover:border-rose-500/50 hover:text-rose-400 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    {/* Default Other-City Rate & Free Delivery Threshold */}
+                    <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-xs font-medium text-[#CFC8BC]">
+                          Other Cities Default Charge (PKR)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100000}
+                          value={defaultDeliveryInput}
+                          onChange={(e) => setDefaultDeliveryInput(e.target.value)}
+                          placeholder="250"
+                          className="mt-1.5 min-h-[42px] w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2 text-sm text-[#F5F1E8] tabular-nums focus:border-[#C9A45C] focus:outline-none"
+                        />
+                        <p className="mt-1 text-[11px] text-[#8A8377]">
+                          Jo city list me na ho uske liye ye charge lagega.
+                        </p>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[#CFC8BC]">
+                          Free Delivery Above (PKR)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={1000000}
+                          value={freeThresholdInput}
+                          onChange={(e) => setFreeThresholdInput(e.target.value)}
+                          placeholder="10000"
+                          className="mt-1.5 min-h-[42px] w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2 text-sm text-[#F5F1E8] tabular-nums focus:border-[#C9A45C] focus:outline-none"
+                        />
+                        <p className="mt-1 text-[11px] text-[#8A8377]">
+                          0 rakhein to free delivery off rahegi aur har order pe city charge lagega.
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={savingDelivery}
+                      onClick={async () => {
+                        const defCharge = Math.max(
+                          0,
+                          Math.min(100000, Math.round(Number(defaultDeliveryInput) || 0))
+                        );
+                        const freeLimit = Math.max(
+                          0,
+                          Math.min(1000000, Math.round(Number(freeThresholdInput) || 0))
+                        );
+                        setSavingDelivery(true);
+                        try {
+                          await onUpdateSettings({
+                            ...settings,
+                            cityDeliveryCharges: cityChargesList.map((c) => ({
+                              city: c.city.trim(),
+                              charge: Math.max(0, Math.min(100000, Math.round(Number(c.charge) || 0))),
+                            })),
+                            defaultDeliveryCharge: defCharge,
+                            freeDeliveryThreshold: freeLimit,
+                          });
+                        } finally {
+                          setSavingDelivery(false);
+                        }
+                      }}
+                      className="mt-6 inline-flex min-h-[44px] w-full items-center justify-center gap-2 bg-[#C9A45C] px-5 py-2.5 text-xs font-semibold tracking-wider text-[#060607] transition-colors hover:bg-[#E2C587] disabled:opacity-60 cursor-pointer"
+                    >
+                      <Check className="h-4 w-4" />
+                      <span>
+                        {savingDelivery ? 'Saving Delivery Charges...' : 'Save City Delivery Charges'}
+                      </span>
+                    </button>
                   </div>
                 </div>
               )}

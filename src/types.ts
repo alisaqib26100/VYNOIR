@@ -45,6 +45,11 @@ export interface AdminSession {
   loggedInAt: string;
 }
 
+export interface CityDeliveryCharge {
+  city: string;
+  charge: number;
+}
+
 export interface StoreSettings {
   whatsappNumber: string;
   bankName: string;
@@ -55,6 +60,9 @@ export interface StoreSettings {
   instagramHandle: string;
   email: string;
   city: string;
+  cityDeliveryCharges?: CityDeliveryCharge[];
+  defaultDeliveryCharge?: number;
+  freeDeliveryThreshold?: number;
 }
 
 export type ToastType = 'success' | 'error' | 'info';

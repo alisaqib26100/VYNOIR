@@ -11,7 +11,12 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { formatPakistanPhone, formatPKR, toWhatsAppDigits } from '../data/defaults';
+import {
+  DEFAULT_CITY_DELIVERY_CHARGES,
+  formatPakistanPhone,
+  formatPKR,
+  toWhatsAppDigits,
+} from '../data/defaults';
 import { CartItem, CustomerOrderRecord, CustomerProfile, StoreSettings } from '../types';
 import { recordCustomerOrder, trackAnalyticsEvent } from '../utils/analytics';
 import { ProductImage } from './ProductImage';
@@ -40,8 +45,8 @@ interface ConfirmedReceipt {
   whatsappUrl: string;
 }
 
-const FREE_SHIPPING_THRESHOLD = 10000;
-const STANDARD_SHIPPING_FEE = 250;
+const DEFAULT_FREE_SHIPPING_THRESHOLD = 10000;
+const DEFAULT_STANDARD_SHIPPING_FEE = 250;
 
 export function CartDrawer({
   isOpen,
@@ -58,6 +63,8 @@ export function CartDrawer({
 }: CartDrawerProps) {
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [selectedCity, setSelectedCity] = useState('');
+  const [otherCityName, setOtherCityName] = useState('');
   const [customerAddress, setCustomerAddress] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'cod' | 'bank'>('cod');
   const [copied, setCopied] = useState(false);
@@ -86,11 +93,39 @@ export function CartDrawer({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
+  const cityCharges =
+    settings.cityDeliveryCharges && settings.cityDeliveryCharges.length > 0
+      ? settings.cityDeliveryCharges
+      : DEFAULT_CITY_DELIVERY_CHARGES;
+  const defaultDeliveryCharge =
+    typeof settings.defaultDeliveryCharge === 'number' && settings.defaultDeliveryCharge >= 0
+      ? settings.defaultDeliveryCharge
+      : DEFAULT_STANDARD_SHIPPING_FEE;
+  const freeShippingThreshold =
+    typeof settings.freeDeliveryThreshold === 'number' && settings.freeDeliveryThreshold >= 0
+      ? settings.freeDeliveryThreshold
+      : DEFAULT_FREE_SHIPPING_THRESHOLD;
+
+  const matchedCityEntry =
+    selectedCity && selectedCity !== '__other__'
+      ? cityCharges.find((c) => c.city.toLowerCase() === selectedCity.toLowerCase())
+      : undefined;
+  const resolvedCityName =
+    selectedCity === '__other__' ? otherCityName.trim() : matchedCityEntry?.city || '';
+  const activeCityBaseFee = matchedCityEntry ? matchedCityEntry.charge : defaultDeliveryCharge;
+
   const subtotal = items.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
+  const isFreeShippingUnlocked = freeShippingThreshold > 0 && subtotal >= freeShippingThreshold;
   const shippingFee =
-    items.length === 0 || subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : STANDARD_SHIPPING_FEE;
+    items.length === 0 || isFreeShippingUnlocked ? 0 : activeCityBaseFee;
   const grandTotal = subtotal + shippingFee;
   const totalCount = items.reduce((sum, item) => sum + item.quantity, 0);
+
+  const combinedDeliveryAddress = resolvedCityName
+    ? customerAddress.trim()
+      ? `${resolvedCityName} — ${customerAddress.trim()}`
+      : resolvedCityName
+    : customerAddress.trim();
 
   const buildOrderMessage = (orderRef?: string) => {
     const lines = [
@@ -106,7 +141,9 @@ export function CartDrawer({
       ),
       ``,
       `Subtotal: ${formatPKR(subtotal)}`,
-      `Delivery: ${shippingFee === 0 ? 'Complimentary (Free)' : formatPKR(shippingFee)}`,
+      `Delivery${resolvedCityName ? ` (${resolvedCityName})` : ''}: ${
+        shippingFee === 0 ? 'Complimentary (Free)' : formatPKR(shippingFee)
+      }`,
       `*Total Payable: ${formatPKR(grandTotal)}*`,
       `Payment Method: ${
         paymentMethod === 'bank'
@@ -115,11 +152,12 @@ export function CartDrawer({
       }`,
     ];
 
-    if (customerName.trim() || customerPhone.trim() || customerAddress.trim()) {
+    if (customerName.trim() || customerPhone.trim() || combinedDeliveryAddress) {
       lines.push(``);
       lines.push(`*Customer Delivery Details:*`);
       if (customerName.trim()) lines.push(`Name: ${customerName.trim()}`);
       if (customerPhone.trim()) lines.push(`Phone: ${customerPhone.trim()}`);
+      if (resolvedCityName) lines.push(`City: ${resolvedCityName}`);
       if (customerAddress.trim()) lines.push(`Address: ${customerAddress.trim()}`);
     }
 
@@ -170,8 +208,12 @@ export function CartDrawer({
       setFormError('Please enter your Mobile / WhatsApp Number so our team can confirm delivery.');
       return;
     }
+    if (!selectedCity || (selectedCity === '__other__' && otherCityName.trim().length < 2)) {
+      setFormError('Please select your City to calculate delivery charges.');
+      return;
+    }
     if (customerAddress.trim().length < 5) {
-      setFormError('Please enter your City & Delivery Address.');
+      setFormError('Please enter your Delivery Address.');
       return;
     }
 
@@ -190,7 +232,7 @@ export function CartDrawer({
           orderRef: ref,
           customerName: customerName.trim(),
           customerPhone: customerPhone.trim(),
-          customerAddress: customerAddress.trim(),
+          customerAddress: combinedDeliveryAddress,
           paymentMethod,
           itemsSummary,
           itemCount: totalCount,
@@ -238,7 +280,7 @@ export function CartDrawer({
         orderRef: ref,
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim(),
-        customerAddress: customerAddress.trim(),
+        customerAddress: combinedDeliveryAddress,
         paymentMethod,
         itemsSummary,
         itemCount: totalCount,
@@ -386,18 +428,20 @@ export function CartDrawer({
               ) : (
                 <div className="space-y-6">
                   {/* Free Shipping Progress Note */}
-                  <div className="border-b border-[#1D1B17] pb-4 text-xs text-[#9D968B]">
-                    {subtotal >= FREE_SHIPPING_THRESHOLD ? (
-                      <p className="text-[#E2C587]">
-                        Complimentary nationwide express delivery unlocked.
-                      </p>
-                    ) : (
-                      <p className="tabular-nums">
-                        Add {formatPKR(FREE_SHIPPING_THRESHOLD - subtotal)} more for complimentary
-                        nationwide delivery.
-                      </p>
-                    )}
-                  </div>
+                  {freeShippingThreshold > 0 && (
+                    <div className="border-b border-[#1D1B17] pb-4 text-xs text-[#9D968B]">
+                      {isFreeShippingUnlocked ? (
+                        <p className="text-[#E2C587]">
+                          Complimentary nationwide express delivery unlocked.
+                        </p>
+                      ) : (
+                        <p className="tabular-nums">
+                          Add {formatPKR(freeShippingThreshold - subtotal)} more for complimentary
+                          nationwide delivery.
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   {/* Cart Item List */}
                   <ul className="divide-y divide-[#1A1814]">
@@ -577,6 +621,38 @@ export function CartDrawer({
                         placeholder="Mobile / WhatsApp Number (e.g. 0302-7274010) *"
                         className="w-full border border-[#24211B] bg-[#101014] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
                       />
+                      <select
+                        value={selectedCity}
+                        onChange={(e) => {
+                          setSelectedCity(e.target.value);
+                          setFormError(null);
+                        }}
+                        aria-label="Select Delivery City"
+                        className="w-full border border-[#24211B] bg-[#101014] px-3.5 py-2.5 text-sm text-[#F5F1E8] focus:border-[#C9A45C] focus:outline-none"
+                      >
+                        <option value="">Select Your City *</option>
+                        {cityCharges.map((entry) => (
+                          <option key={entry.city} value={entry.city}>
+                            {entry.city} — {entry.charge === 0 ? 'Free' : formatPKR(entry.charge)}
+                          </option>
+                        ))}
+                        <option value="__other__">
+                          Other City —{' '}
+                          {defaultDeliveryCharge === 0 ? 'Free' : formatPKR(defaultDeliveryCharge)}
+                        </option>
+                      </select>
+                      {selectedCity === '__other__' && (
+                        <input
+                          type="text"
+                          value={otherCityName}
+                          onChange={(e) => {
+                            setOtherCityName(e.target.value);
+                            setFormError(null);
+                          }}
+                          placeholder="Enter Your City Name *"
+                          className="w-full border border-[#24211B] bg-[#101014] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
+                        />
+                      )}
                       <input
                         type="text"
                         value={customerAddress}
@@ -584,7 +660,7 @@ export function CartDrawer({
                           setCustomerAddress(e.target.value);
                           setFormError(null);
                         }}
-                        placeholder="City & Delivery Address *"
+                        placeholder="Complete Street / House Delivery Address *"
                         className="w-full border border-[#24211B] bg-[#101014] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
                       />
                     </div>
@@ -608,7 +684,9 @@ export function CartDrawer({
                     <span className="tabular-nums text-[#F5F1E8]">{formatPKR(subtotal)}</span>
                   </div>
                   <div className="flex items-center justify-between text-[#9D968B]">
-                    <span>Nationwide Delivery</span>
+                    <span>
+                      Delivery{resolvedCityName ? ` (${resolvedCityName})` : ''}
+                    </span>
                     <span className="tabular-nums text-[#F5F1E8]">
                       {shippingFee === 0 ? 'Free' : formatPKR(shippingFee)}
                     </span>

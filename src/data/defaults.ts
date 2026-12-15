@@ -17,6 +17,20 @@ export const STORAGE_KEYS = {
   ADS: 'vynoir_ads_config_v1',
 } as const;
 
+export const DEFAULT_CITY_DELIVERY_CHARGES = [
+  { city: 'Lahore', charge: 200 },
+  { city: 'Karachi', charge: 250 },
+  { city: 'Islamabad', charge: 250 },
+  { city: 'Rawalpindi', charge: 250 },
+  { city: 'Faisalabad', charge: 250 },
+  { city: 'Multan', charge: 250 },
+  { city: 'Peshawar', charge: 300 },
+  { city: 'Quetta', charge: 350 },
+  { city: 'Sialkot', charge: 250 },
+  { city: 'Gujranwala', charge: 250 },
+  { city: 'Hyderabad', charge: 250 },
+];
+
 export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   whatsappNumber: '03027274010',
   bankName: 'UBL (United Bank Limited)',
@@ -27,6 +41,9 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   instagramHandle: 'vynoir.perfume',
   email: 'concierge@vynoir.store',
   city: 'Lahore · Karachi · Islamabad',
+  cityDeliveryCharges: DEFAULT_CITY_DELIVERY_CHARGES,
+  defaultDeliveryCharge: 250,
+  freeDeliveryThreshold: 10000,
 };
 
 export const DEFAULT_PRODUCTS: Product[] = [

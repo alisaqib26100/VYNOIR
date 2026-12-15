@@ -2346,6 +2346,44 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     });
   });
 
+  const buildAdminBootstrapPayload = (
+    role: 'main' | 'sub',
+    permissions?: SubAdminPermissionsRecord
+  ) => {
+    const isMain = role === 'main';
+    const canReadAnalytics =
+      isMain || Boolean(permissions?.viewAnalytics) || Boolean(permissions?.viewOrders);
+    const canReadMessages = isMain || Boolean(permissions?.viewMessages);
+
+    const threads = canReadMessages
+      ? Object.values(storeDb.chatThreads).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      : [];
+    const totalUnread = threads.reduce((sum, t) => sum + (t.unreadByAdmin || 0), 0);
+
+    return {
+      subAdmins: isMain ? storeDb.subAdmins.map(toSafeSubAdmin) : [],
+      analyticsData: canReadAnalytics
+        ? {
+            analytics:
+              isMain || permissions?.viewAnalytics ? storeDb.analytics : createEmptyAnalytics(),
+            customerOrders: isMain || permissions?.viewOrders ? storeDb.customerOrders : [],
+            storageMode: getStorageMode(),
+            envKeyConfigured: Boolean(getEnvAdminKey()),
+          }
+        : null,
+      threads,
+      totalUnread,
+      customersData: isMain ? buildAdminCustomerList() : null,
+    };
+  };
+
+  // Single-request Admin Dashboard refresh endpoint (avoids spawning multiple serverless instances)
+  app.get('/api/admin/bootstrap', requireAdmin, (req: AuthenticatedRequest, res) => {
+    const s = req.adminSession!;
+    setNoCacheHeaders(res);
+    res.json(buildAdminBootstrapPayload(s.role, s.permissions));
+  });
+
   // Silent session restore from HttpOnly cookie (returns HTTP 200 even when logged out — zero noisy 401s)
   app.get('/api/admin/session', async (req, res) => {
     await ensureStoreLoaded(true);
@@ -2385,6 +2423,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
         permissions: payload.permissions,
         loggedInAt: new Date(payload.iat).toISOString(),
       },
+      bootstrap: buildAdminBootstrapPayload(payload.role, payload.permissions),
     });
   });
 
@@ -2429,6 +2468,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
         label: 'Main Admin',
         loggedInAt: new Date().toISOString(),
       },
+      bootstrap: buildAdminBootstrapPayload('main'),
     });
   });
 
@@ -2477,6 +2517,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
         label: 'Main Admin',
         loggedInAt: new Date().toISOString(),
       },
+      bootstrap: buildAdminBootstrapPayload('main'),
     });
   });
 
@@ -2563,6 +2604,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
         permissions: perms,
         loggedInAt: new Date().toISOString(),
       },
+      bootstrap: buildAdminBootstrapPayload('sub', perms),
     });
   });
 

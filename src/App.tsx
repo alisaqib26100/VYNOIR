@@ -32,6 +32,7 @@ import {
 import {
   AdConfig,
   AdminAnalyticsPayload,
+  AdminBootstrapPayload,
   AdminCustomersPayload,
   AdminSession,
   CartItem,
@@ -356,6 +357,17 @@ export default function App() {
     adminTokenRef.current = adminToken;
   }, [adminToken]);
 
+  const bootstrapLoadedRef = useRef(false);
+
+  const applyAdminBootstrap = useCallback((bootstrap?: AdminBootstrapPayload | null) => {
+    if (!bootstrap) return;
+    setSubAdmins(Array.isArray(bootstrap.subAdmins) ? bootstrap.subAdmins : []);
+    setAnalyticsData(bootstrap.analyticsData ?? null);
+    setAdminChatThreads(Array.isArray(bootstrap.threads) ? bootstrap.threads : []);
+    setAdminUnreadMessages(typeof bootstrap.totalUnread === 'number' ? bootstrap.totalUnread : 0);
+    setAdminCustomersData(bootstrap.customersData ?? null);
+  }, []);
+
   // Silently restore 30-day HttpOnly Admin/Sub-Admin session on page load so owner doesn't re-enter Admin Key
   useEffect(() => {
     let active = true;
@@ -370,9 +382,14 @@ export default function App() {
           authenticated?: boolean;
           token?: string;
           session?: AdminSession | null;
+          bootstrap?: AdminBootstrapPayload;
         };
         if (active && data.authenticated && data.token && data.session) {
           adminTokenRef.current = data.token;
+          if (data.bootstrap) {
+            bootstrapLoadedRef.current = true;
+            applyAdminBootstrap(data.bootstrap);
+          }
           setAdminToken(data.token);
           setAdminSession(data.session);
         }
@@ -384,7 +401,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [applyAdminBootstrap]);
 
   // Listen for direct /admin or #admin URL changes
   useEffect(() => {
@@ -448,19 +465,6 @@ export default function App() {
     },
     [adminToken]
   );
-
-  // Fetch Sub-Admins list whenever Main Admin is signed in
-  const fetchSubAdmins = useCallback(async () => {
-    if (adminSession?.role !== 'main' || !adminToken) {
-      setSubAdmins([]);
-      return;
-    }
-
-    const result = await adminFetch<{ subAdmins: SubAdmin[] }>('/api/admin/subadmins');
-    if (result.ok && result.data?.subAdmins) {
-      setSubAdmins(result.data.subAdmins);
-    }
-  }, [adminSession?.role, adminToken, adminFetch]);
 
   const fetchAdminAnalytics = useCallback(async () => {
     const canReadAnalytics =
@@ -527,12 +531,21 @@ export default function App() {
     }
   }, [adminSession?.role, adminToken, adminFetch]);
 
+  // Single-request dashboard bootstrap fallback (only fires if session exists without bootstrap data)
   useEffect(() => {
-    void fetchSubAdmins();
-    void fetchAdminAnalytics();
-    void fetchAdminMessages();
-    void fetchAdminCustomers();
-  }, [fetchSubAdmins, fetchAdminAnalytics, fetchAdminMessages, fetchAdminCustomers]);
+    if (!adminToken || !adminSession) {
+      bootstrapLoadedRef.current = false;
+      return;
+    }
+    if (bootstrapLoadedRef.current) return;
+    bootstrapLoadedRef.current = true;
+    void (async () => {
+      const result = await adminFetch<AdminBootstrapPayload>('/api/admin/bootstrap');
+      if (result.ok && result.data) {
+        applyAdminBootstrap(result.data);
+      }
+    })();
+  }, [adminSession, adminToken, adminFetch, applyAdminBootstrap]);
 
   // Customer Account Data Sync (Orders + Unread Admin Replies)
   const fetchCustomerMe = useCallback(async (tokenOverride?: string) => {
@@ -969,8 +982,16 @@ export default function App() {
     setIsAdminOpen(true);
   };
 
-  const handleAdminLoginSuccess = (token: string, session: AdminSession) => {
+  const handleAdminLoginSuccess = (
+    token: string,
+    session: AdminSession,
+    bootstrap?: AdminBootstrapPayload
+  ) => {
     adminTokenRef.current = token;
+    if (bootstrap) {
+      bootstrapLoadedRef.current = true;
+      applyAdminBootstrap(bootstrap);
+    }
     setAdminToken(token);
     setAdminSession(session);
     setIsAdminOpen(true);
@@ -1191,6 +1212,7 @@ export default function App() {
         onOpenCart={handleBottomSelectCart}
         onOpenMessages={handleBottomSelectMessages}
         onOpenProfile={handleBottomSelectProfile}
+        onOpenAdmin={handleOpenAdmin}
         onOpenLegal={(doc) => setActiveLegalDoc(doc)}
       />
 

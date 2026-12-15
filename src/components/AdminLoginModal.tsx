@@ -10,12 +10,16 @@ import {
   X,
 } from 'lucide-react';
 import { VYNOIR_LOGO_PATH } from '../data/defaults';
-import { AdminSession } from '../types';
+import { AdminBootstrapPayload, AdminSession } from '../types';
 
 interface AdminLoginModalProps {
   initialMode?: 'main' | 'sub';
   onClose: () => void;
-  onLoginSuccess: (token: string, session: AdminSession) => void;
+  onLoginSuccess: (
+    token: string,
+    session: AdminSession,
+    bootstrap?: AdminBootstrapPayload
+  ) => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -121,6 +125,7 @@ export function AdminLoginModal({
         ? ((await response.json().catch(() => ({}))) as {
             token?: string;
             session?: AdminSession;
+            bootstrap?: AdminBootstrapPayload;
             error?: string;
             needsSetup?: boolean;
           })
@@ -142,7 +147,7 @@ export function AdminLoginModal({
         return;
       }
 
-      onLoginSuccess(payload.token, payload.session);
+      onLoginSuccess(payload.token, payload.session, payload.bootstrap);
       onNotify(
         'success',
         adminKeyConfigured ? 'Main Admin Unlocked' : 'Main Admin Key Saved',
@@ -186,6 +191,7 @@ export function AdminLoginModal({
         ? ((await response.json().catch(() => ({}))) as {
             token?: string;
             session?: AdminSession;
+            bootstrap?: AdminBootstrapPayload;
             error?: string;
           })
         : {};
@@ -200,7 +206,7 @@ export function AdminLoginModal({
         return;
       }
 
-      onLoginSuccess(payload.token, payload.session);
+      onLoginSuccess(payload.token, payload.session, payload.bootstrap);
       onNotify(
         'success',
         `Signed in as ${payload.session.label || payload.session.username}`,

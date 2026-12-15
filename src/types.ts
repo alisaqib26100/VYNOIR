@@ -231,3 +231,12 @@ export interface AdminCustomersPayload {
   googleCount: number;
   emailCount: number;
 }
+
+export interface AdminBootstrapPayload {
+  subAdmins: SubAdmin[];
+  analyticsData: AdminAnalyticsPayload | null;
+  threads: ChatThreadSummary[];
+  totalUnread: number;
+  customersData: AdminCustomersPayload | null;
+}
+

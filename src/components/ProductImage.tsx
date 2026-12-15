@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { VYNOIR_BOTTLE_PATH, VYNOIR_LOGO_PATH } from '../data/defaults';
 import { Product } from '../types';
 
@@ -24,6 +24,10 @@ export function ProductImage({
   className = '',
 }: ProductImageProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   const isDefaultBottle = src === VYNOIR_BOTTLE_PATH;
   const toneClass = isDefaultBottle ? TONE_FILTER_CLASSES[tone] || '' : '';

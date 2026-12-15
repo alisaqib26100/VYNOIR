@@ -1,5 +1,6 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   Check,
   Cloud,
@@ -71,8 +72,8 @@ interface AdminDashboardProps {
   onDeleteCustomer: (customerId: string) => Promise<void> | void;
   onClose: () => void;
   onLogout: () => void;
-  onAddProduct: (product: Omit<Product, 'id' | 'createdAt'>) => Promise<void> | void;
-  onUpdateProduct: (product: Product) => Promise<void> | void;
+  onAddProduct: (product: Omit<Product, 'id' | 'createdAt'>) => Promise<boolean> | boolean | void;
+  onUpdateProduct: (product: Product) => Promise<boolean> | boolean | void;
   onSetAllProductsPrice: (price: number) => Promise<void> | void;
   onDeleteProduct: (productId: string) => Promise<void> | void;
   onCreateSubAdmin: (
@@ -370,7 +371,12 @@ export function AdminDashboard({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
+    const hasImageExt = /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i.test(file.name || '');
+    if (file.type && !file.type.startsWith('image/') && !hasImageExt) {
+      onNotify('error', 'Invalid file type', 'Please select a PNG, JPG, or WebP image.');
+      return;
+    }
+    if (!file.type && !hasImageExt) {
       onNotify('error', 'Invalid file type', 'Please select a PNG, JPG, or WebP image.');
       return;
     }
@@ -431,9 +437,10 @@ export function AdminDashboard({
 
     setSavingProduct(true);
     try {
+      let saved: boolean | void = false;
       if (editingProductId) {
         const existing = products.find((p) => p.id === editingProductId);
-        await onUpdateProduct({
+        saved = await onUpdateProduct({
           id: editingProductId,
           name: prodName.trim().slice(0, 120),
           price: Math.round(numericPrice),
@@ -448,7 +455,7 @@ export function AdminDashboard({
           createdAt: existing?.createdAt,
         });
       } else {
-        await onAddProduct({
+        saved = await onAddProduct({
           name: prodName.trim().slice(0, 120),
           price: Math.round(numericPrice),
           category: prodCategory.trim().slice(0, 60),
@@ -461,8 +468,10 @@ export function AdminDashboard({
         });
       }
 
-      resetProductForm();
-      setShowProductForm(false);
+      if (saved !== false) {
+        resetProductForm();
+        setShowProductForm(false);
+      }
     } finally {
       setSavingProduct(false);
     }
@@ -624,7 +633,7 @@ export function AdminDashboard({
             className="relative z-10 flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden border border-[#28241D] bg-[#09090B] shadow-2xl"
           >
             {/* Top Bar */}
-            <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#1E1C17] bg-[#0D0D10] px-5 py-4 sm:px-7">
+            <header className="shrink-0 flex flex-wrap items-center justify-between gap-4 border-b border-[#1E1C17] bg-[#0D0D10] px-5 py-4 sm:px-7">
               <div className="flex items-center gap-3">
                 <img
                   src={VYNOIR_LOGO_PATH}
@@ -665,7 +674,7 @@ export function AdminDashboard({
             </header>
 
             {/* Navigation Tabs */}
-            <div className="flex items-center gap-1 overflow-x-auto border-b border-[#1E1C17] bg-[#0B0B0E] px-5 py-2 sm:px-7">
+            <div className="shrink-0 flex items-center gap-1 overflow-x-auto border-b border-[#1E1C17] bg-[#0B0B0E] px-5 py-2 sm:px-7">
               {canManageProducts && (
                 <button
                   type="button"
@@ -810,6 +819,24 @@ export function AdminDashboard({
               {/* TAB 1: PRODUCTS & GLOBAL PRICING */}
               {activeTab === 'products' && canManageProducts && (
                 <div className="space-y-6">
+                  {analyticsData?.storageMode === 'ephemeral_vercel' && (
+                    <div className="flex items-start gap-3 border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-amber-100">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                      <div>
+                        <p className="font-semibold text-amber-200">
+                          Temporary Vercel Storage Active — Photos &amp; Prices Reset on Server Restart
+                        </p>
+                        <p className="mt-0.5 text-amber-100/85">
+                          Photos, prices, aur Sub-Admins ko hamesha ke liye save rakhne ke liye{' '}
+                          <strong className="text-white">
+                            Vercel Dashboard → Storage → Create Database → Upstash Redis (Free)
+                          </strong>{' '}
+                          connect karke <strong className="text-white">Redeploy</strong> karein.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
                   {!isMainAdmin && (
                     <div className="flex items-start gap-3 border border-[#2A251D] bg-[#111115] px-4 py-3 text-xs text-[#CFC8BC]">
                       <Shield className="mt-0.5 h-4 w-4 shrink-0 text-[#C9A45C]" />

@@ -674,7 +674,7 @@ export default function App() {
 
   // Admin Product CRUD Actions (Main Admin & Sub-Admins)
   const handleAddProduct = useCallback(
-    async (newProductData: Omit<Product, 'id' | 'createdAt'>) => {
+    async (newProductData: Omit<Product, 'id' | 'createdAt'>): Promise<boolean> => {
       const result = await adminFetch<{ product: Product; products: Product[]; version?: number }>(
         '/api/admin/products',
         {
@@ -684,7 +684,7 @@ export default function App() {
       );
       if (!result.ok || !result.data) {
         notify('error', 'Failed to add product', result.error || 'Please try again.');
-        return;
+        return false;
       }
       applyLiveProducts(result.data.products);
       notifyOtherTabs(result.data.version);
@@ -693,12 +693,13 @@ export default function App() {
         'Product published globally',
         `${result.data.product.name} is now live for all visitors.`
       );
+      return true;
     },
     [adminFetch, applyLiveProducts, notify, notifyOtherTabs]
   );
 
   const handleUpdateProduct = useCallback(
-    async (updated: Product) => {
+    async (updated: Product): Promise<boolean> => {
       const result = await adminFetch<{ product: Product; products: Product[]; version?: number }>(
         `/api/admin/products/${encodeURIComponent(updated.id)}`,
         {
@@ -708,15 +709,16 @@ export default function App() {
       );
       if (!result.ok || !result.data) {
         notify('error', 'Update failed', result.error || 'Could not update product.');
-        return;
+        return false;
       }
       applyLiveProducts(result.data.products);
       notifyOtherTabs(result.data.version);
       notify(
         'success',
-        'Price & details synced globally',
+        'Photo & details saved',
         `${updated.name} is now ${formatPKR(updated.price)} for all visitors.`
       );
+      return true;
     },
     [adminFetch, applyLiveProducts, notify, notifyOtherTabs]
   );

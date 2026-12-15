@@ -1324,12 +1324,19 @@ async function persistUploadedDataUrl(imageValue: string): Promise<string> {
     throw new Error('Uploaded image exceeds maximum size (650 KB after compression).');
   }
 
+  // On ephemeral Vercel without Redis, keep the compact optimized data URL embedded
+  // directly in the product record so it never 404s on another serverless instance.
+  const redis = getRedisCredentials();
+  if (!redis && process.env.VERCEL) {
+    return trimmed;
+  }
+
   const imgId = `img-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
   const record: StoredImageRecord = { mime, data: base64Data };
   cacheUploadedImage(imgId, record);
 
   const serialized = JSON.stringify(record);
-  const redis = getRedisCredentials();
+  let savedToRedis = false;
   if (redis) {
     try {
       const res = await fetch(redis.url, {
@@ -1340,7 +1347,9 @@ async function persistUploadedDataUrl(imageValue: string): Promise<string> {
         },
         body: JSON.stringify(['SET', `${REDIS_IMAGE_PREFIX}${imgId}`, serialized]),
       });
-      if (!res.ok) {
+      if (res.ok) {
+        savedToRedis = true;
+      } else {
         console.error('Upstash Redis image write failed with status:', res.status);
       }
     } catch (err) {
@@ -1348,6 +1357,7 @@ async function persistUploadedDataUrl(imageValue: string): Promise<string> {
     }
   }
 
+  let savedToDisk = false;
   const diskPath = resolveConfinedImagePath(imgId);
   if (diskPath) {
     try {
@@ -1357,11 +1367,19 @@ async function persistUploadedDataUrl(imageValue: string): Promise<string> {
       const tmp = `${diskPath}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, serialized, 'utf-8');
       fs.renameSync(tmp, diskPath);
+      savedToDisk = true;
     } catch (err) {
       if (!redis) {
         console.error('Failed to persist uploaded image to disk:', err);
       }
     }
+  }
+
+  if (redis && !savedToRedis) {
+    return trimmed;
+  }
+  if (!redis && !savedToDisk) {
+    return trimmed;
   }
 
   return `/api/images/${imgId}`;

@@ -1,4 +1,4 @@
-import { Instagram, Landmark, Lock, Mail, MapPin, Phone } from 'lucide-react';
+import { Instagram, Landmark, Mail, MapPin, Phone } from 'lucide-react';
 import {
   formatInstagramDisplay,
   formatPakistanPhone,
@@ -6,18 +6,16 @@ import {
   toWhatsAppDigits,
   VYNOIR_LOGO_PATH,
 } from '../data/defaults';
-import { AdminSession, StoreSettings } from '../types';
+import { StoreSettings } from '../types';
 import { LegalDocType } from './LegalModal';
 import { WhatsAppIcon } from './WhatsAppIcon';
 
 interface FooterProps {
   settings: StoreSettings;
-  adminSession: AdminSession | null;
-  onOpenAdmin: () => void;
   onOpenLegal: (doc: Exclude<LegalDocType, null>) => void;
 }
 
-export function Footer({ settings, adminSession, onOpenAdmin, onOpenLegal }: FooterProps) {
+export function Footer({ settings, onOpenLegal }: FooterProps) {
   const cleanPhone = toWhatsAppDigits(settings.whatsappNumber);
   const displayPhone = formatPakistanPhone(settings.whatsappNumber);
   const whatsappUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(
@@ -121,7 +119,7 @@ export function Footer({ settings, adminSession, onOpenAdmin, onOpenLegal }: Foo
           </div>
         </div>
 
-        {/* Bottom Copyright + Policy Links + Subtle Admin Button */}
+        {/* Bottom Copyright + Policy Links */}
         <div className="mt-14 flex flex-col items-center justify-between gap-4 border-t border-[#181612] pt-6 sm:flex-row">
           <p className="text-xs text-[#7D776D]">
             © {new Date().getFullYear()} VYNOIR Perfume Pakistan. All rights reserved.
@@ -144,17 +142,6 @@ export function Footer({ settings, adminSession, onOpenAdmin, onOpenLegal }: Foo
               className="min-h-[36px] text-xs text-[#7D776D] transition-colors hover:text-[#C9A45C] cursor-pointer"
             >
               Terms
-            </button>
-            <span aria-hidden="true" className="text-[#2D2A24]">
-              ·
-            </span>
-            <button
-              type="button"
-              onClick={onOpenAdmin}
-              className="inline-flex min-h-[36px] items-center gap-1.5 px-2 py-1 text-xs text-[#7D776D] transition-colors hover:text-[#C9A45C] cursor-pointer"
-            >
-              <Lock className="h-3 w-3" />
-              <span>{adminSession ? `Admin (${adminSession.username})` : 'Admin'}</span>
             </button>
           </div>
         </div>

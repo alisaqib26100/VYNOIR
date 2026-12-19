@@ -1063,12 +1063,7 @@ export default function App() {
     [adminFetch, notify, notifyOtherTabs]
   );
 
-  // Admin Panel Open & Login Success Handlers
-  const handleOpenAdmin = () => {
-    setAdminLoginInitialMode('main');
-    setIsAdminOpen(true);
-  };
-
+  // Admin Login Success Handler (Admin is accessed via /admin, #admin, or ?admin=1)
   const handleAdminLoginSuccess = (
     token: string,
     session: AdminSession,
@@ -1298,7 +1293,6 @@ export default function App() {
         onOpenCart={handleBottomSelectCart}
         onOpenMessages={handleBottomSelectMessages}
         onOpenProfile={handleBottomSelectProfile}
-        onOpenAdmin={handleOpenAdmin}
         onOpenLegal={(doc) => setActiveLegalDoc(doc)}
       />
 
@@ -1446,11 +1440,9 @@ export default function App() {
         <CraftsmanshipSection />
       </main>
 
-      {/* 5. Footer with Legal Policies & Subtle Admin Entry */}
+      {/* 5. Footer with Legal Policies */}
       <Footer
         settings={settings}
-        adminSession={adminSession}
-        onOpenAdmin={handleOpenAdmin}
         onOpenLegal={(doc) => setActiveLegalDoc(doc)}
       />
 

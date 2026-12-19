@@ -3,7 +3,6 @@ import {
   FileText,
   Home,
   Info,
-  Lock,
   Menu,
   MessageSquare,
   ShieldCheck,
@@ -28,7 +27,6 @@ interface NavbarProps {
   onOpenCart: () => void;
   onOpenMessages: () => void;
   onOpenProfile: () => void;
-  onOpenAdmin: () => void;
   onOpenLegal: (doc: Exclude<LegalDocType, null>) => void;
 }
 
@@ -47,7 +45,6 @@ export function Navbar({
   onOpenCart,
   onOpenMessages,
   onOpenProfile,
-  onOpenAdmin,
   onOpenLegal,
 }: NavbarProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -352,19 +349,8 @@ export function Navbar({
               </div>
 
               {/* Drawer Footer */}
-              <div className="flex items-center justify-between border-t border-[#1D1B17] bg-[#0B0B0E] px-5 py-3 text-[11px] text-[#7D776D]">
+              <div className="flex items-center justify-center border-t border-[#1D1B17] bg-[#0B0B0E] px-5 py-3 text-[11px] text-[#7D776D]">
                 <span>© {new Date().getFullYear()} VYNOIR Perfume</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDrawerOpen(false);
-                    onOpenAdmin();
-                  }}
-                  className="inline-flex min-h-[32px] items-center gap-1.5 px-2 text-[11px] text-[#9D968B] transition-colors hover:text-[#C9A45C] cursor-pointer"
-                >
-                  <Lock className="h-3 w-3" />
-                  <span>Admin</span>
-                </button>
               </div>
             </motion.aside>
           </div>

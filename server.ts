@@ -26,7 +26,7 @@ async function startServer() {
   const app = createVynoirApiApp(isProd ? 'production' : 'development');
 
   // =========================================================================
-  // VITE DEV MIDDLEWARE OR PRODUCTION STATIC BUNDLE + SERVER <head> ADS
+  // VITE DEV MIDDLEWARE OR PRODUCTION STATIC BUNDLE
   // =========================================================================
 
   if (!isProd) {

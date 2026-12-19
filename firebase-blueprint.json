@@ -131,23 +131,6 @@
       },
       "required": ["whatsappNumber", "bankName", "bankAccountTitle", "bankAccountNumber", "instagramHandle", "email", "city", "updatedAt", "updatedBy"]
     },
-    "AdConfig": {
-      "title": "AdConfig",
-      "description": "Storefront ad network configuration.",
-      "type": "object",
-      "properties": {
-        "enabled": { "type": "boolean" },
-        "showSlotGuides": { "type": "boolean" },
-        "adsenseClientId": { "type": "string", "maxLength": 80 },
-        "adsTxt": { "type": "string", "maxLength": 5000 },
-        "headCode": { "type": "string", "maxLength": 15000 },
-        "bodyCode": { "type": "string", "maxLength": 15000 },
-        "slots": { "type": "object" },
-        "updatedAt": { "type": "string", "format": "date-time" },
-        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 }
-      },
-      "required": ["enabled", "showSlotGuides", "adsenseClientId", "adsTxt", "headCode", "bodyCode", "slots", "updatedAt", "updatedBy"]
-    },
     "Review": {
       "title": "Review",
       "description": "Verified customer review.",
@@ -184,10 +167,6 @@
     "/storeConfig/{configId}": {
       "schema": { "$ref": "#/entities/StoreConfig" },
       "description": "Storefront public contact and payment settings."
-    },
-    "/adConfig/{configId}": {
-      "schema": { "$ref": "#/entities/AdConfig" },
-      "description": "Storefront ad configuration."
     },
     "/reviews/{reviewId}": {
       "schema": { "$ref": "#/entities/Review" },

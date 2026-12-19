@@ -67,7 +67,7 @@ function getRequestedAdminMode(): 'main' | 'sub' {
 }
 
 export default function App() {
-  // Server-Synced Global Storefront State (Same live prices, settings & ads for every visitor)
+  // Server-Synced Global Storefront State (Same live prices & settings for every visitor)
   const [products, setProducts] = useState<Product[]>([]);
   const [storeLoaded, setStoreLoaded] = useState(false);
   const [settings, setSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);

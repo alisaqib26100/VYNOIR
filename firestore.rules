@@ -136,45 +136,6 @@ service cloud.firestore {
         && data.updatedBy is string && data.updatedBy == request.auth.uid;
     }
 
-    function isValidAdSlot(slot, expectedId) {
-      return slot is map
-        && slot.keys().hasAll(['id', 'label', 'recommendedSize', 'enabled', 'network', 'renderMode', 'code'])
-        && slot.keys().hasOnly(['id', 'label', 'recommendedSize', 'enabled', 'network', 'renderMode', 'code'])
-        && slot.id is string && slot.id == expectedId
-        && slot.label is string && slot.label.size() >= 1 && slot.label.size() <= 120
-        && slot.recommendedSize is string && slot.recommendedSize.size() <= 80
-        && slot.enabled is bool
-        && slot.network is string && slot.network in ['adsense', 'adsterra', 'custom']
-        && slot.renderMode is string && slot.renderMode in ['auto', 'direct', 'iframe']
-        && slot.code is string && slot.code.size() <= 12000;
-    }
-
-    function isValidAdConfig(data) {
-      return data.keys().hasAll([
-          'enabled', 'showSlotGuides', 'adsenseClientId', 'adsTxt',
-          'headCode', 'bodyCode', 'slots', 'updatedAt', 'updatedBy'
-        ])
-        && data.keys().hasOnly([
-          'enabled', 'showSlotGuides', 'adsenseClientId', 'adsTxt',
-          'headCode', 'bodyCode', 'slots', 'updatedAt', 'updatedBy'
-        ])
-        && data.enabled is bool
-        && data.showSlotGuides is bool
-        && data.adsenseClientId is string && data.adsenseClientId.size() <= 80
-        && data.adsTxt is string && data.adsTxt.size() <= 5000
-        && data.headCode is string && data.headCode.size() <= 15000
-        && data.bodyCode is string && data.bodyCode.size() <= 15000
-        && data.slots is map
-        && data.slots.keys().hasAll(['topBanner', 'midCatalog', 'beforeFooter', 'stickyBottom'])
-        && data.slots.keys().hasOnly(['topBanner', 'midCatalog', 'beforeFooter', 'stickyBottom'])
-        && isValidAdSlot(data.slots.topBanner, 'topBanner')
-        && isValidAdSlot(data.slots.midCatalog, 'midCatalog')
-        && isValidAdSlot(data.slots.beforeFooter, 'beforeFooter')
-        && isValidAdSlot(data.slots.stickyBottom, 'stickyBottom')
-        && data.updatedAt is timestamp && data.updatedAt == request.time
-        && data.updatedBy is string && data.updatedBy == request.auth.uid;
-    }
-
     function isValidReview(data, docId) {
       return data.keys().hasAll([
           'id', 'author', 'city', 'role', 'productName', 'rating',
@@ -272,24 +233,7 @@ service cloud.firestore {
       allow delete: if isSuperAdmin() && configId == 'public';
     }
 
-    // 4. Ad Config Singleton: Public get; Super Admin ONLY write
-    match /adConfig/{configId} {
-      allow get: if configId == 'public';
-      allow list: if false;
-      allow create: if isSuperAdmin()
-        && configId == 'public'
-        && isValidAdConfig(incoming());
-      allow update: if isSuperAdmin()
-        && configId == 'public'
-        && isValidAdConfig(incoming())
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'enabled', 'showSlotGuides', 'adsenseClientId', 'adsTxt',
-          'headCode', 'bodyCode', 'slots', 'updatedAt', 'updatedBy'
-        ]);
-      allow delete: if isSuperAdmin() && configId == 'public';
-    }
-
-    // 5. Reviews Collection: Public read; verified signed-in users create; Super Admin or author delete
+    // 4. Reviews Collection: Public read; verified signed-in users create; Super Admin or author delete
     match /reviews/{reviewId} {
       allow get: if isValidId(reviewId);
       allow list: if resource.data.rating >= 1 && resource.data.rating <= 5;

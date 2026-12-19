@@ -87,30 +87,6 @@ export interface Review {
   authorUid?: string;
 }
 
-export type AdNetwork = 'adsense' | 'adsterra' | 'custom';
-
-export type AdSlotId = 'topBanner' | 'midCatalog' | 'beforeFooter' | 'stickyBottom';
-
-export interface AdSlotConfig {
-  id: AdSlotId;
-  label: string;
-  recommendedSize: string;
-  enabled: boolean;
-  network: AdNetwork;
-  renderMode: 'auto' | 'direct' | 'iframe';
-  code: string;
-}
-
-export interface AdConfig {
-  enabled: boolean;
-  showSlotGuides: boolean;
-  adsenseClientId: string;
-  adsTxt: string;
-  headCode: string;
-  bodyCode: string;
-  slots: Record<AdSlotId, AdSlotConfig>;
-}
-
 export type StorageMode = 'blob' | 'redis' | 'file' | 'ephemeral_vercel';
 
 export interface DailyAnalyticsStat {

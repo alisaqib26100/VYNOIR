@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
-import { AdSlot, GlobalAdScripts } from './components/AdManager';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { BottomNavBar, BottomNavTab } from './components/BottomNavBar';
@@ -19,18 +18,13 @@ import { ReviewsSection } from './components/ReviewsSection';
 import { ToastContainer } from './components/ToastContainer';
 import { FloatingWhatsAppButton } from './components/WhatsAppIcon';
 import {
-  DEFAULT_AD_CONFIG,
-  DEFAULT_PRODUCTS,
-  DEFAULT_REVIEWS,
   DEFAULT_STORE_SETTINGS,
-  extractAdSenseClientId,
   formatPKR,
   loadFromStorage,
   saveToStorage,
   STORAGE_KEYS,
 } from './data/defaults';
 import {
-  AdConfig,
   AdminAnalyticsPayload,
   AdminBootstrapPayload,
   AdminCustomersPayload,
@@ -74,9 +68,9 @@ function getRequestedAdminMode(): 'main' | 'sub' {
 
 export default function App() {
   // Server-Synced Global Storefront State (Same live prices, settings & ads for every visitor)
-  const [products, setProducts] = useState<Product[]>(DEFAULT_PRODUCTS);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [storeLoaded, setStoreLoaded] = useState(false);
   const [settings, setSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
-  const [adConfig, setAdConfig] = useState<AdConfig>(DEFAULT_AD_CONFIG);
   const [serverReviews, setServerReviews] = useState<Review[]>([]);
   const [subAdmins, setSubAdmins] = useState<SubAdmin[]>([]);
   const [analyticsData, setAnalyticsData] = useState<AdminAnalyticsPayload | null>(null);
@@ -181,7 +175,6 @@ export default function App() {
       version?: number;
       products?: Product[];
       settings?: StoreSettings;
-      adConfig?: AdConfig;
       reviews?: Review[];
     }) => {
       if (typeof data.version === 'number' && data.version > 0) {
@@ -192,16 +185,6 @@ export default function App() {
       }
       if (data.settings) {
         setSettings({ ...DEFAULT_STORE_SETTINGS, ...data.settings });
-      }
-      if (data.adConfig) {
-        setAdConfig({
-          ...DEFAULT_AD_CONFIG,
-          ...data.adConfig,
-          slots: {
-            ...DEFAULT_AD_CONFIG.slots,
-            ...(data.adConfig.slots || {}),
-          },
-        });
       }
       if (Array.isArray(data.reviews)) {
         setServerReviews(data.reviews);
@@ -222,12 +205,12 @@ export default function App() {
         version?: number;
         products?: Product[];
         settings?: StoreSettings;
-        adConfig?: AdConfig;
         reviews?: Review[];
       };
       applyStorePayload(data);
+      setStoreLoaded(true);
     } catch {
-      // Keep current storefront state if offline
+      setStoreLoaded(true);
     }
   }, [applyStorePayload]);
 
@@ -270,7 +253,6 @@ export default function App() {
               version?: number;
               products?: Product[];
               settings?: StoreSettings;
-              adConfig?: AdConfig;
               reviews?: Review[];
               storageMode?: string;
               serverless?: boolean;
@@ -622,11 +604,8 @@ export default function App() {
     void fetchCustomerMe(customerToken);
   }, [customerToken, fetchCustomerMe]);
 
-  // Combined Reviews (Live server reviews first, followed by curated initial reviews)
-  const reviews = useMemo(() => {
-    const serverIds = new Set(serverReviews.map((r) => r.id));
-    return [...serverReviews, ...DEFAULT_REVIEWS.filter((r) => !serverIds.has(r.id))];
-  }, [serverReviews]);
+  // Reviews strictly from live server (real customer reviews + Admin-managed reviews only)
+  const reviews = serverReviews;
 
   // Derived Categories & Filtered Products
   const categories = useMemo(() => {
@@ -963,35 +942,6 @@ export default function App() {
     [adminFetch, notify, notifyOtherTabs]
   );
 
-  // Main Admin ONLY: AdSense / Adsterra Monetization Config
-  const handleUpdateAdConfig = useCallback(
-    async (updatedAdConfig: AdConfig) => {
-      const result = await adminFetch<{ adConfig: AdConfig; version?: number }>('/api/admin/ads', {
-        method: 'PUT',
-        body: JSON.stringify(updatedAdConfig),
-      });
-      if (!result.ok || !result.data) {
-        notify('error', 'Failed to save ad codes', result.error || 'Please try again.');
-        return;
-      }
-      setAdConfig(result.data.adConfig);
-      notifyOtherTabs(result.data.version);
-      const detectedClient = extractAdSenseClientId(
-        result.data.adConfig.adsenseClientId,
-        result.data.adConfig.headCode
-      );
-      notify(
-        'success',
-        'Ad codes deployed to server',
-        detectedClient
-          ? `Server <head> & /ads.txt updated for ${detectedClient}.`
-          : 'Your ad configuration is now live.'
-      );
-    },
-    [adminFetch, notify, notifyOtherTabs]
-  );
-
-
   // Main Admin ONLY: Delete Order Lead & Reset Analytics Counters
   const handleDeleteCustomerOrder = useCallback(
     async (orderId: string) => {
@@ -1048,6 +998,69 @@ export default function App() {
       }
     },
     [notify]
+  );
+
+  // Main Admin Review Management (Create, Edit, Delete)
+  const handleAddAdminReview = useCallback(
+    async (newReview: Omit<Review, 'id'>): Promise<boolean> => {
+      const result = await adminFetch<{ reviews: Review[]; version?: number }>(
+        '/api/admin/reviews',
+        {
+          method: 'POST',
+          body: JSON.stringify(newReview),
+        }
+      );
+      if (!result.ok || !result.data) {
+        notify('error', 'Could not add review', result.error || 'Please try again.');
+        return false;
+      }
+      setServerReviews(result.data.reviews);
+      notifyOtherTabs(result.data.version);
+      notify('success', 'Review published', 'Customer review is now live on your store.');
+      return true;
+    },
+    [adminFetch, notify, notifyOtherTabs]
+  );
+
+  const handleUpdateAdminReview = useCallback(
+    async (reviewId: string, updated: Omit<Review, 'id'>): Promise<boolean> => {
+      const result = await adminFetch<{ reviews: Review[]; version?: number }>(
+        `/api/admin/reviews/${encodeURIComponent(reviewId)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(updated),
+        }
+      );
+      if (!result.ok || !result.data) {
+        notify('error', 'Could not update review', result.error || 'Please try again.');
+        return false;
+      }
+      setServerReviews(result.data.reviews);
+      notifyOtherTabs(result.data.version);
+      notify('success', 'Review updated', 'Changes saved globally.');
+      return true;
+    },
+    [adminFetch, notify, notifyOtherTabs]
+  );
+
+  const handleDeleteAdminReview = useCallback(
+    async (reviewId: string): Promise<boolean> => {
+      const result = await adminFetch<{ reviews: Review[]; version?: number }>(
+        `/api/admin/reviews/${encodeURIComponent(reviewId)}`,
+        {
+          method: 'DELETE',
+        }
+      );
+      if (!result.ok || !result.data) {
+        notify('error', 'Could not delete review', result.error || 'Please try again.');
+        return false;
+      }
+      setServerReviews(result.data.reviews);
+      notifyOtherTabs(result.data.version);
+      notify('success', 'Review deleted', 'Review removed from your storefront.');
+      return true;
+    },
+    [adminFetch, notify, notifyOtherTabs]
   );
 
   // Admin Panel Open & Login Success Handlers
@@ -1273,9 +1286,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#060607] text-[#F5F1E8]">
-      {/* Global AdSense / Adsterra / Custom Ad Script Loader */}
-      <GlobalAdScripts config={adConfig} />
-
       {/* Opening Luxury VYNOIR Landing Reveal */}
       {showIntro && <LandingIntro onComplete={handleIntroComplete} />}
 
@@ -1299,13 +1309,6 @@ export default function App() {
           settings={settings}
           products={products}
           onExploreCollection={scrollToCollection}
-        />
-
-        {/* Ad Slot 1: Below Hero Leaderboard */}
-        <AdSlot
-          slot={adConfig.slots.topBanner}
-          adsEnabled={adConfig.enabled}
-          showGuide={adConfig.showSlotGuides}
         />
 
         {/* 2. Featured Collection Grid with Search & Category Filters */}
@@ -1360,7 +1363,7 @@ export default function App() {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search perfume, oud, amber, musk..."
+                placeholder="Search perfumes..."
                 aria-label="Search perfumes"
                 className="min-h-[42px] w-full border border-[#24211B] bg-[#0C0C0F] py-2 pr-9 pl-10 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
               />
@@ -1378,7 +1381,23 @@ export default function App() {
           </div>
 
           {/* Product Grid */}
-          {filteredProducts.length === 0 ? (
+          {!storeLoaded && products.length === 0 ? (
+            <div className="mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:gap-7 xl:grid-cols-4">
+              {Array.from({ length: 4 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="h-[420px] animate-pulse border border-[#1E1C17] bg-[#0C0C0F]"
+                />
+              ))}
+            </div>
+          ) : products.length === 0 ? (
+            <div className="mt-12 border border-[#1E1C17] bg-[#0C0C0F] px-6 py-16 text-center">
+              <h3 className="font-serif text-2xl text-[#F5F1E8]">Collection coming soon</h3>
+              <p className="mt-2 text-sm text-[#9D968B]">
+                Our signature fragrances are being curated. Check back shortly.
+              </p>
+            </div>
+          ) : filteredProducts.length === 0 ? (
             <div className="mt-12 border border-[#1E1C17] bg-[#0C0C0F] px-6 py-16 text-center">
               <h3 className="font-serif text-2xl text-[#F5F1E8]">No matching fragrances found</h3>
               <p className="mt-2 text-sm text-[#9D968B]">
@@ -1416,13 +1435,6 @@ export default function App() {
           )}
         </section>
 
-        {/* Ad Slot 2: Mid-Page Native / Display Banner */}
-        <AdSlot
-          slot={adConfig.slots.midCatalog}
-          adsEnabled={adConfig.enabled}
-          showGuide={adConfig.showSlotGuides}
-        />
-
         {/* 3. Verified Customer Reviews Section */}
         <ReviewsSection
           reviews={reviews}
@@ -1432,13 +1444,6 @@ export default function App() {
 
         {/* 4. Craftsmanship & Olfactory Architecture Section */}
         <CraftsmanshipSection />
-
-        {/* Ad Slot 3: Pre-Footer Display Banner */}
-        <AdSlot
-          slot={adConfig.slots.beforeFooter}
-          adsEnabled={adConfig.enabled}
-          showGuide={adConfig.showSlotGuides}
-        />
       </main>
 
       {/* 5. Footer with Legal Policies & Subtle Admin Entry */}
@@ -1447,14 +1452,6 @@ export default function App() {
         adminSession={adminSession}
         onOpenAdmin={handleOpenAdmin}
         onOpenLegal={(doc) => setActiveLegalDoc(doc)}
-      />
-
-      {/* Ad Slot 4: Optional Compact Dismissible Sticky Bottom Banner */}
-      <AdSlot
-        slot={adConfig.slots.stickyBottom}
-        adsEnabled={adConfig.enabled}
-        showGuide={adConfig.showSlotGuides}
-        compact
       />
 
       {/* Product Detail Modal */}
@@ -1522,7 +1519,7 @@ export default function App() {
         onNotify={notify}
       />
 
-      {/* Legal Policy & AdSense Disclosure Modal */}
+      {/* Legal Policy Modal */}
       <LegalModal
         docType={activeLegalDoc}
         settings={settings}
@@ -1544,9 +1541,9 @@ export default function App() {
           isOpen
           session={adminSession}
           products={products}
+          reviews={serverReviews}
           subAdmins={subAdmins}
           settings={settings}
-          adConfig={adConfig}
           analyticsData={analyticsData}
           loadingAnalytics={loadingAnalytics}
           onRefreshAnalytics={fetchAdminAnalytics}
@@ -1575,7 +1572,9 @@ export default function App() {
           onUpdateSubAdmin={handleUpdateSubAdmin}
           onDeleteSubAdmin={handleDeleteSubAdmin}
           onUpdateSettings={handleUpdateSettings}
-          onUpdateAdConfig={handleUpdateAdConfig}
+          onAddAdminReview={handleAddAdminReview}
+          onUpdateAdminReview={handleUpdateAdminReview}
+          onDeleteAdminReview={handleDeleteAdminReview}
           onChangeAdminKey={handleChangeAdminKey}
           onNotify={notify}
         />

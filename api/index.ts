@@ -19,8 +19,6 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export type AdNetwork = 'adsense' | 'adsterra' | 'custom';
-export type AdSlotId = 'topBanner' | 'midCatalog' | 'beforeFooter' | 'stickyBottom';
 export type StorageMode = 'blob' | 'redis' | 'file' | 'ephemeral_vercel';
 
 export interface ProductRecord {
@@ -55,26 +53,6 @@ export interface StoreSettingsRecord {
   cityDeliveryCharges?: CityDeliveryChargeRecord[];
   defaultDeliveryCharge?: number;
   freeDeliveryThreshold?: number;
-}
-
-export interface AdSlotRecord {
-  id: AdSlotId;
-  label: string;
-  recommendedSize: string;
-  enabled: boolean;
-  network: AdNetwork;
-  renderMode: 'auto' | 'direct' | 'iframe';
-  code: string;
-}
-
-export interface AdConfigRecord {
-  enabled: boolean;
-  showSlotGuides: boolean;
-  adsenseClientId: string;
-  adsTxt: string;
-  headCode: string;
-  bodyCode: string;
-  slots: Record<AdSlotId, AdSlotRecord>;
 }
 
 export interface ReviewRecord {
@@ -218,7 +196,6 @@ interface StoreDatabase {
   sessionSecret: string | null;
   products: ProductRecord[];
   settings: StoreSettingsRecord;
-  adConfig: AdConfigRecord;
   reviews: ReviewRecord[];
   subAdmins: SubAdminRecord[];
   analytics: AnalyticsSummary;
@@ -311,111 +288,7 @@ const DEFAULT_SETTINGS: StoreSettingsRecord = {
   freeDeliveryThreshold: 10000,
 };
 
-const DEFAULT_PRODUCTS: ProductRecord[] = [
-  {
-    id: 'vynoir-oud-royale',
-    name: 'VYNOIR Oud Royale',
-    price: 8500,
-    category: 'Oud',
-    size: '100 ml',
-    image: VYNOIR_BOTTLE_PATH,
-    imageTone: 'royale',
-    notes: 'Smoked Saffron · Cambodian Oud · Dark Sandalwood',
-    longevity: '14+ Hours',
-    description:
-      'An authoritative signature built on aged Cambodian oud and crimson saffron. Deep, resinous, and unmistakably regal — formulated to project effortlessly through cool Lahore evenings and grand formal occasions.',
-    createdAt: '2026-01-10T10:00:00.000Z',
-  },
-  {
-    id: 'vynoir-noir-intense',
-    name: 'VYNOIR Noir Intense',
-    price: 7200,
-    category: 'Oriental',
-    size: '100 ml',
-    image: VYNOIR_BOTTLE_PATH,
-    imageTone: 'noir',
-    notes: 'Black Cardamom · Obsidian Leather · Roasted Tonka',
-    longevity: '12+ Hours',
-    description:
-      'Velvety darkness bottled in Eau de Parfum concentration. Opens with crisp black cardamom and bitter bergamot before settling into supple dark leather, smoky incense, and warm tonka bean.',
-    createdAt: '2026-01-12T10:00:00.000Z',
-  },
-  {
-    id: 'vynoir-amber-gold',
-    name: 'VYNOIR Amber Gold',
-    price: 7800,
-    category: 'Amber',
-    size: '100 ml',
-    image: VYNOIR_BOTTLE_PATH,
-    imageTone: 'amber',
-    notes: 'Golden Ambergris · Madagascar Vanilla · Benzoin Resin',
-    longevity: '12+ Hours',
-    description:
-      'Luminous, warm, and deeply enveloping. Liquid ambergris melts into toasted Madagascar vanilla and golden labdanum, leaving an opulent trail that lingers from dusk until morning.',
-    createdAt: '2026-01-14T10:00:00.000Z',
-  },
-  {
-    id: 'vynoir-fresh-musk',
-    name: 'VYNOIR Fresh Musk',
-    price: 6400,
-    category: 'Fresh',
-    size: '100 ml',
-    image: VYNOIR_BOTTLE_PATH,
-    imageTone: 'musk',
-    notes: 'Calabrian Bergamot · White Musk · Atlas Cedarwood',
-    longevity: '10+ Hours',
-    description:
-      'Tailored for Pakistan’s warm daytime climate without sacrificing longevity. Sparkling bergamot and crushed neroli rest atop sheer white musk and clean cedar for refined everyday distinction.',
-    createdAt: '2026-01-16T10:00:00.000Z',
-  },
-];
-
-const DEFAULT_AD_CONFIG: AdConfigRecord = {
-  enabled: true,
-  showSlotGuides: false,
-  adsenseClientId: '',
-  adsTxt: '',
-  headCode: '',
-  bodyCode: '',
-  slots: {
-    topBanner: {
-      id: 'topBanner',
-      label: 'Top Leaderboard (Below Hero)',
-      recommendedSize: '728×90 / 970×90 / Responsive',
-      enabled: true,
-      network: 'adsense',
-      renderMode: 'auto',
-      code: '',
-    },
-    midCatalog: {
-      id: 'midCatalog',
-      label: 'Mid-Page Banner (Between Collection & Reviews)',
-      recommendedSize: '728×90 / Native Banner / Responsive',
-      enabled: true,
-      network: 'adsterra',
-      renderMode: 'auto',
-      code: '',
-    },
-    beforeFooter: {
-      id: 'beforeFooter',
-      label: 'Pre-Footer Banner (Above Footer)',
-      recommendedSize: '728×90 / 300×250 / Responsive',
-      enabled: true,
-      network: 'adsense',
-      renderMode: 'auto',
-      code: '',
-    },
-    stickyBottom: {
-      id: 'stickyBottom',
-      label: 'Sticky Bottom Bar (Compact Dismissible)',
-      recommendedSize: '320×50 / 728×90 Mobile & Desktop Bar',
-      enabled: false,
-      network: 'adsterra',
-      renderMode: 'auto',
-      code: '',
-    },
-  },
-};
+const DEFAULT_PRODUCTS: ProductRecord[] = [];
 
 function createEmptyAnalytics(): AnalyticsSummary {
   return {
@@ -1199,15 +1072,6 @@ function createInitialDb(): StoreDatabase {
     sessionSecret: crypto.randomBytes(32).toString('hex'),
     products: DEFAULT_PRODUCTS.map((p) => ({ ...p })),
     settings: { ...DEFAULT_SETTINGS },
-    adConfig: {
-      ...DEFAULT_AD_CONFIG,
-      slots: {
-        topBanner: { ...DEFAULT_AD_CONFIG.slots.topBanner },
-        midCatalog: { ...DEFAULT_AD_CONFIG.slots.midCatalog },
-        beforeFooter: { ...DEFAULT_AD_CONFIG.slots.beforeFooter },
-        stickyBottom: { ...DEFAULT_AD_CONFIG.slots.stickyBottom },
-      },
-    },
     reviews: [],
     subAdmins: [],
     analytics: createEmptyAnalytics(),
@@ -1242,28 +1106,6 @@ function hydrateStoreDb(parsed: Partial<StoreDatabase>): StoreDatabase {
     settings: {
       ...base.settings,
       ...(parsed.settings || {}),
-    },
-    adConfig: {
-      ...base.adConfig,
-      ...(parsed.adConfig || {}),
-      slots: {
-        topBanner: {
-          ...base.adConfig.slots.topBanner,
-          ...(parsed.adConfig?.slots?.topBanner || {}),
-        },
-        midCatalog: {
-          ...base.adConfig.slots.midCatalog,
-          ...(parsed.adConfig?.slots?.midCatalog || {}),
-        },
-        beforeFooter: {
-          ...base.adConfig.slots.beforeFooter,
-          ...(parsed.adConfig?.slots?.beforeFooter || {}),
-        },
-        stickyBottom: {
-          ...base.adConfig.slots.stickyBottom,
-          ...(parsed.adConfig?.slots?.stickyBottom || {}),
-        },
-      },
     },
     reviews: Array.isArray(parsed.reviews) ? parsed.reviews : [],
     subAdmins: hydratedSubAdmins,
@@ -1427,7 +1269,6 @@ function buildPublicStorefrontPayload() {
     version: storeDb.storeVersion || 1,
     products: storeDb.products,
     settings: storeDb.settings,
-    adConfig: storeDb.adConfig,
     reviews: storeDb.reviews,
     storageMode: getStorageMode(),
   };
@@ -1581,10 +1422,6 @@ async function persistStoreDb(bumpStoreVersion = false): Promise<void> {
   if (bumpStoreVersion) {
     broadcastStorefrontUpdate();
   }
-}
-
-export function getStoreAdConfig(): AdConfigRecord {
-  return storeDb.adConfig;
 }
 
 // Get current date key in Pakistan Standard Time (YYYY-MM-DD)
@@ -1891,69 +1728,6 @@ function sanitizeImageTone(
     return tone;
   }
   return 'neutral';
-}
-
-function extractAdSenseClientId(clientId: string, headCode: string): string {
-  const combined = `${clientId || ''} ${headCode || ''}`;
-  const match = combined.match(/(ca-pub-\d{10,20})/i);
-  if (match) return match[1];
-  const pubOnly = combined.match(/(pub-\d{10,20})/i);
-  if (pubOnly) return `ca-${pubOnly[1]}`;
-  return '';
-}
-
-function buildAdsTxtContent(clientId: string, customAdsTxt: string): string {
-  const lines: string[] = [];
-  if (clientId) {
-    const pubId = clientId.replace(/^ca-/i, '');
-    lines.push(`google.com, ${pubId}, DIRECT, f08c47fec0942fa0`);
-  }
-  const extra = (customAdsTxt || '').trim();
-  if (extra) {
-    extra.split('\n').forEach((line) => {
-      const cleaned = line.trim();
-      if (cleaned && !lines.includes(cleaned)) {
-        lines.push(cleaned);
-      }
-    });
-  }
-  return lines.join('\n');
-}
-
-function buildHeadInjection(cfg: AdConfigRecord): string {
-  if (!cfg.enabled) return '';
-
-  const normalizedClientId = extractAdSenseClientId(cfg.adsenseClientId, cfg.headCode);
-  const chunks: string[] = [];
-  const hasExplicitAdSenseScript =
-    /pagead2\.googlesyndication\.com\/pagead\/js\/adsbygoogle\.js/i.test(cfg.headCode);
-  const hasExplicitMetaTag = /name=["']google-adsense-account["']/i.test(cfg.headCode);
-
-  if (normalizedClientId && !hasExplicitMetaTag) {
-    chunks.push(`<meta name="google-adsense-account" content="${normalizedClientId}" />`);
-  }
-
-  if (normalizedClientId && !hasExplicitAdSenseScript) {
-    chunks.push(
-      `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(
-        normalizedClientId
-      )}" crossorigin="anonymous"></script>`
-    );
-  }
-
-  if (cfg.headCode.trim()) {
-    chunks.push(cfg.headCode.trim());
-  }
-
-  return chunks.length > 0
-    ? `\n    <!-- VYNOIR Server-Side Ad Verification & Scripts -->\n    ${chunks.join('\n    ')}\n`
-    : '';
-}
-
-export function injectAdScriptsIntoHtml(html: string, cfg: AdConfigRecord): string {
-  const headInjection = buildHeadInjection(cfg);
-  if (!headInjection) return html;
-  return html.replace('</head>', `${headInjection}  </head>`);
 }
 
 export function isAssetOrApiPath(pathname: string): boolean {
@@ -2811,43 +2585,134 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     res.status(201).json({ review: newReview, version: storeDb.storeVersion });
   });
 
-  // Dynamic ads.txt route for Google AdSense & Adsterra domain verification
-  app.get('/ads.txt', async (_req, res) => {
+  // Main Admin Review Management (Create, Edit, Delete)
+  app.get('/api/admin/reviews', requireMainAdmin, async (_req, res) => {
     await ensureStoreLoaded(true);
-    const normalizedClientId = extractAdSenseClientId(
-      storeDb.adConfig.adsenseClientId,
-      storeDb.adConfig.headCode
-    );
-    const content = buildAdsTxtContent(normalizedClientId, storeDb.adConfig.adsTxt);
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
-    if (!content) {
-      res
-        .status(200)
-        .send('# VYNOIR Perfume ads.txt — configure your AdSense Publisher ID in Admin Dashboard\n');
-      return;
-    }
-    res.status(200).send(`${content}\n`);
+    setNoCacheHeaders(res);
+    res.json({ reviews: storeDb.reviews });
   });
 
-  // Real AdSense / Adsterra server-side verification status endpoint
-  app.get('/api/ads-status', async (_req, res) => {
-    await ensureStoreLoaded(false);
-    const cfg = storeDb.adConfig;
-    const normalizedClientId = extractAdSenseClientId(cfg.adsenseClientId, cfg.headCode);
-    const headSnippet = buildHeadInjection(cfg);
-    const adsTxtContent = buildAdsTxtContent(normalizedClientId, cfg.adsTxt);
-    res.json({
-      cloudDocExists: true,
-      enabled: cfg.enabled,
-      adsenseClientId: normalizedClientId,
-      hasServerHeadScript:
-        /pagead2\.googlesyndication\.com\/pagead\/js\/adsbygoogle\.js/i.test(headSnippet),
-      hasMetaAccountTag: /name=["']google-adsense-account["']/i.test(headSnippet),
-      hasCustomHeadCode: cfg.headCode.trim().length > 0,
-      hasAdsTxt: adsTxtContent.length > 0,
-      adsTxtPreview: adsTxtContent,
-    });
+  app.post('/api/admin/reviews', requireMainAdmin, async (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const author = typeof body.author === 'string' ? body.author.trim().slice(0, 80) : '';
+    const city = typeof body.city === 'string' ? body.city.trim().slice(0, 60) : '';
+    const role =
+      typeof body.role === 'string' && body.role.trim()
+        ? body.role.trim().slice(0, 80)
+        : 'Verified Customer';
+    const productName =
+      typeof body.productName === 'string' ? body.productName.trim().slice(0, 120) : '';
+    const comment = typeof body.comment === 'string' ? body.comment.trim().slice(0, 1000) : '';
+    const rating = Math.round(Number(body.rating));
+    const dateInput = typeof body.date === 'string' ? body.date.trim().slice(0, 40) : '';
+    const verified = typeof body.verified === 'boolean' ? body.verified : true;
+
+    if (!author || !city || !productName || comment.length < 2) {
+      res.status(400).json({ error: 'Please complete all required review fields.' });
+      return;
+    }
+    if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
+      res.status(400).json({ error: 'Rating must be between 1 and 5.' });
+      return;
+    }
+
+    await ensureStoreLoaded(true);
+
+    const monthYear =
+      dateInput ||
+      new Date().toLocaleDateString('en-US', {
+        month: 'long',
+        year: 'numeric',
+      });
+
+    const newReview: ReviewRecord = {
+      id: `rev-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      author,
+      city,
+      role,
+      productName,
+      rating,
+      comment,
+      date: monthYear,
+      verified,
+    };
+
+    storeDb.reviews = [newReview, ...storeDb.reviews].slice(0, 100);
+    await persistStoreDb(true);
+    res.status(201).json({ review: newReview, reviews: storeDb.reviews, version: storeDb.storeVersion });
+  });
+
+  app.put('/api/admin/reviews/:id', requireMainAdmin, async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const body = (req.body || {}) as Record<string, unknown>;
+    await ensureStoreLoaded(true);
+
+    const idx = storeDb.reviews.findIndex((r) => r.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Review not found.' });
+      return;
+    }
+
+    const existing = storeDb.reviews[idx];
+    const author =
+      typeof body.author === 'string' ? body.author.trim().slice(0, 80) : existing.author;
+    const city = typeof body.city === 'string' ? body.city.trim().slice(0, 60) : existing.city;
+    const role =
+      typeof body.role === 'string' && body.role.trim()
+        ? body.role.trim().slice(0, 80)
+        : existing.role || 'Verified Customer';
+    const productName =
+      typeof body.productName === 'string'
+        ? body.productName.trim().slice(0, 120)
+        : existing.productName;
+    const comment =
+      typeof body.comment === 'string' ? body.comment.trim().slice(0, 1000) : existing.comment;
+    const rating = body.rating !== undefined ? Math.round(Number(body.rating)) : existing.rating;
+    const date =
+      typeof body.date === 'string' && body.date.trim()
+        ? body.date.trim().slice(0, 40)
+        : existing.date;
+    const verified = typeof body.verified === 'boolean' ? body.verified : existing.verified;
+
+    if (!author || !city || !productName || comment.length < 2) {
+      res.status(400).json({ error: 'Please complete all required review fields.' });
+      return;
+    }
+    if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
+      res.status(400).json({ error: 'Rating must be between 1 and 5.' });
+      return;
+    }
+
+    const updated: ReviewRecord = {
+      ...existing,
+      author,
+      city,
+      role,
+      productName,
+      rating,
+      comment,
+      date,
+      verified,
+    };
+
+    storeDb.reviews[idx] = updated;
+    await persistStoreDb(true);
+    res.json({ review: updated, reviews: storeDb.reviews, version: storeDb.storeVersion });
+  });
+
+  app.delete('/api/admin/reviews/:id', requireMainAdmin, async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    await ensureStoreLoaded(true);
+
+    const beforeLen = storeDb.reviews.length;
+    storeDb.reviews = storeDb.reviews.filter((r) => r.id !== id);
+    if (storeDb.reviews.length === beforeLen) {
+      res.status(404).json({ error: 'Review not found.' });
+      return;
+    }
+
+    await persistStoreDb(true);
+    res.json({ ok: true, reviews: storeDb.reviews, version: storeDb.storeVersion });
   });
 
   // =========================================================================
@@ -3828,64 +3693,6 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     res.json({ settings: storeDb.settings, version: storeDb.storeVersion });
   });
 
-  app.put('/api/admin/ads', requireMainAdmin, async (req, res) => {
-    const body = (req.body || {}) as Partial<AdConfigRecord>;
-    const headCode = typeof body.headCode === 'string' ? body.headCode.slice(0, 15_000) : '';
-    const bodyCode = typeof body.bodyCode === 'string' ? body.bodyCode.slice(0, 15_000) : '';
-    const rawClientId =
-      typeof body.adsenseClientId === 'string' ? body.adsenseClientId.trim().slice(0, 80) : '';
-    const normalizedClientId = extractAdSenseClientId(rawClientId, headCode) || rawClientId;
-    const adsTxt = typeof body.adsTxt === 'string' ? body.adsTxt.slice(0, 5000) : '';
-
-    const sanitizeSlot = (slotId: AdSlotId, incoming?: Partial<AdSlotRecord>): AdSlotRecord => {
-      const base = DEFAULT_AD_CONFIG.slots[slotId];
-      const network: AdNetwork =
-        incoming?.network === 'adsense' ||
-        incoming?.network === 'adsterra' ||
-        incoming?.network === 'custom'
-          ? incoming.network
-          : base.network;
-      const renderMode: 'auto' | 'direct' | 'iframe' =
-        incoming?.renderMode === 'auto' ||
-        incoming?.renderMode === 'direct' ||
-        incoming?.renderMode === 'iframe'
-          ? incoming.renderMode
-          : base.renderMode;
-      return {
-        id: slotId,
-        label:
-          typeof incoming?.label === 'string' && incoming.label.trim()
-            ? incoming.label.trim().slice(0, 120)
-            : base.label,
-        recommendedSize:
-          typeof incoming?.recommendedSize === 'string'
-            ? incoming.recommendedSize.slice(0, 80)
-            : base.recommendedSize,
-        enabled: typeof incoming?.enabled === 'boolean' ? incoming.enabled : base.enabled,
-        network,
-        renderMode,
-        code: typeof incoming?.code === 'string' ? incoming.code.slice(0, 12_000) : '',
-      };
-    };
-
-    storeDb.adConfig = {
-      enabled: typeof body.enabled === 'boolean' ? body.enabled : true,
-      showSlotGuides: typeof body.showSlotGuides === 'boolean' ? body.showSlotGuides : false,
-      adsenseClientId: normalizedClientId,
-      adsTxt,
-      headCode,
-      bodyCode,
-      slots: {
-        topBanner: sanitizeSlot('topBanner', body.slots?.topBanner),
-        midCatalog: sanitizeSlot('midCatalog', body.slots?.midCatalog),
-        beforeFooter: sanitizeSlot('beforeFooter', body.slots?.beforeFooter),
-        stickyBottom: sanitizeSlot('stickyBottom', body.slots?.stickyBottom),
-      },
-    };
-
-    await persistStoreDb(true);
-    res.json({ adConfig: storeDb.adConfig, version: storeDb.storeVersion });
-  });
   return app;
 }
 

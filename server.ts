@@ -5,8 +5,6 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import {
   createVynoirApiApp,
-  getStoreAdConfig,
-  injectAdScriptsIntoHtml,
   isAssetOrApiPath,
 } from './api/index.ts';
 
@@ -51,8 +49,7 @@ async function startServer() {
       }
       try {
         const rawTemplate = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf-8');
-        const withAds = injectAdScriptsIntoHtml(rawTemplate, getStoreAdConfig());
-        const transformed = await vite.transformIndexHtml(req.originalUrl, withAds);
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
         res
           .status(200)
           .set({
@@ -75,14 +72,13 @@ async function startServer() {
       }
       try {
         const rawTemplate = fs.readFileSync(distIndexPath, 'utf-8');
-        const withAds = injectAdScriptsIntoHtml(rawTemplate, getStoreAdConfig());
         res
           .status(200)
           .set({
             'Content-Type': 'text/html; charset=utf-8',
             'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
           })
-          .end(withAds);
+          .end(rawTemplate);
       } catch {
         res.status(500).send('Unable to load VYNOIR storefront.');
       }

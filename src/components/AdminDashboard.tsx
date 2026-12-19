@@ -12,7 +12,6 @@ import {
   Loader2,
   Lock,
   LogOut,
-  Megaphone,
   MessageSquare,
   Package,
   Pencil,
@@ -21,6 +20,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Star,
   Tag,
   Trash2,
   Truck,
@@ -37,21 +37,21 @@ import {
   VYNOIR_LOGO_PATH,
 } from '../data/defaults';
 import {
-  AdConfig,
   AdminAnalyticsPayload,
   AdminCustomersPayload,
   AdminSession,
   ChatThreadSummary,
   CityDeliveryCharge,
   Product,
+  Review,
   StoreSettings,
   SubAdmin,
   SubAdminPermissions,
 } from '../types';
-import { AdminAdsPanel } from './AdminAdsPanel';
 import { AdminAnalyticsPanel } from './AdminAnalyticsPanel';
 import { AdminCustomersPanel } from './AdminCustomersPanel';
 import { AdminMessagesPanel } from './AdminMessagesPanel';
+import { AdminReviewsPanel } from './AdminReviewsPanel';
 import { ProductImage } from './ProductImage';
 import { WhatsAppIcon } from './WhatsAppIcon';
 
@@ -59,9 +59,9 @@ interface AdminDashboardProps {
   isOpen: boolean;
   session: AdminSession | null;
   products: Product[];
+  reviews: Review[];
   subAdmins: SubAdmin[];
   settings: StoreSettings;
-  adConfig: AdConfig;
   analyticsData: AdminAnalyticsPayload | null;
   loadingAnalytics: boolean;
   onRefreshAnalytics: () => Promise<void> | void;
@@ -108,22 +108,24 @@ interface AdminDashboardProps {
   ) => Promise<void> | void;
   onDeleteSubAdmin: (subAdminId: string) => Promise<void> | void;
   onUpdateSettings: (settings: StoreSettings) => Promise<void> | void;
-  onUpdateAdConfig: (adConfig: AdConfig) => Promise<void> | void;
+  onAddAdminReview: (review: Omit<Review, 'id'>) => Promise<boolean>;
+  onUpdateAdminReview: (reviewId: string, review: Omit<Review, 'id'>) => Promise<boolean>;
+  onDeleteAdminReview: (reviewId: string) => Promise<boolean>;
   onChangeAdminKey: (currentKey: string, newKey: string) => Promise<boolean>;
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
 type AdminTab =
   | 'products'
+  | 'reviews'
   | 'delivery'
   | 'customers'
   | 'messages'
   | 'analytics'
-  | 'ads'
   | 'subadmins'
   | 'security';
 
-const PRESET_CATEGORIES = ['Oud', 'Oriental', 'Amber', 'Fresh', 'Woody', 'Floral', 'Limited'];
+const PRESET_CATEGORIES: string[] = [];
 const PRESET_SIZES = ['30 ml', '50 ml', '100 ml', '150 ml'];
 
 const DEFAULT_NEW_SUB_PERMISSIONS: SubAdminPermissions = {
@@ -169,9 +171,9 @@ export function AdminDashboard({
   isOpen,
   session,
   products,
+  reviews,
   subAdmins,
   settings,
-  adConfig,
   analyticsData,
   loadingAnalytics,
   onRefreshAnalytics,
@@ -200,7 +202,9 @@ export function AdminDashboard({
   onUpdateSubAdmin,
   onDeleteSubAdmin,
   onUpdateSettings,
-  onUpdateAdConfig,
+  onAddAdminReview,
+  onUpdateAdminReview,
+  onDeleteAdminReview,
   onChangeAdminKey,
   onNotify,
 }: AdminDashboardProps) {
@@ -219,7 +223,7 @@ export function AdminDashboard({
   const [showProductForm, setShowProductForm] = useState(false);
   const [prodName, setProdName] = useState('');
   const [prodPrice, setProdPrice] = useState('');
-  const [prodCategory, setProdCategory] = useState('Oud');
+  const [prodCategory, setProdCategory] = useState('');
   const [prodSize, setProdSize] = useState('100 ml');
   const [prodImage, setProdImage] = useState(VYNOIR_BOTTLE_PATH);
   const [prodNotes, setProdNotes] = useState('');
@@ -357,7 +361,7 @@ export function AdminDashboard({
     setEditingProductId(null);
     setProdName('');
     setProdPrice('');
-    setProdCategory('Oud');
+    setProdCategory('');
     setProdSize('100 ml');
     setProdImage(VYNOIR_BOTTLE_PATH);
     setProdNotes('');
@@ -888,15 +892,15 @@ export function AdminDashboard({
                 <>
                   <button
                     type="button"
-                    onClick={() => setActiveTab('ads')}
+                    onClick={() => setActiveTab('reviews')}
                     className={`inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      activeTab === 'ads'
+                      activeTab === 'reviews'
                         ? 'bg-[#C9A45C] text-[#060607]'
                         : 'text-[#9D968B] hover:text-[#F5F1E8]'
                     }`}
                   >
-                    <Megaphone className="h-3.5 w-3.5" />
-                    <span>Ads &amp; AdSense</span>
+                    <Star className="h-3.5 w-3.5" />
+                    <span>Reviews ({reviews.length})</span>
                   </button>
 
                   <button
@@ -971,10 +975,9 @@ export function AdminDashboard({
                     <div className="flex items-start gap-3 border border-[#2A251D] bg-[#111115] px-4 py-3 text-xs text-[#CFC8BC]">
                       <Shield className="mt-0.5 h-4 w-4 shrink-0 text-[#C9A45C]" />
                       <span>
-                        Signed in as Sub-Admin. You can add, edit, and delete products. Ads &amp;
-                        AdSense codes, WhatsApp number, UBL Bank Account details, and Sub-Admin
-                        accounts are strictly locked to the Main Administrator at the database
-                        level.
+                        Signed in as Sub-Admin. You can add, edit, and delete products. WhatsApp
+                        number, UBL Bank Account details, and Sub-Admin accounts are strictly locked
+                        to the Main Administrator at the database level.
                       </span>
                     </div>
                   )}
@@ -1090,7 +1093,7 @@ export function AdminDashboard({
                               maxLength={120}
                               value={prodName}
                               onChange={(e) => setProdName(e.target.value)}
-                              placeholder="e.g. VYNOIR Velvet Saffron"
+                              placeholder="Enter perfume name"
                               className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
                             />
                           </div>
@@ -1122,7 +1125,7 @@ export function AdminDashboard({
                               list="vynoir-categories"
                               value={prodCategory}
                               onChange={(e) => setProdCategory(e.target.value)}
-                              placeholder="Oud, Oriental, Amber, Fresh..."
+                              placeholder="e.g. Signature, Eau de Parfum, Luxury"
                               className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
                             />
                             <datalist id="vynoir-categories">
@@ -1176,7 +1179,7 @@ export function AdminDashboard({
                               maxLength={300}
                               value={prodNotes}
                               onChange={(e) => setProdNotes(e.target.value)}
-                              placeholder="e.g. Saffron · Cambodian Oud · Vanilla"
+                              placeholder="e.g. Top, heart & base notes"
                               className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
                             />
                           </div>
@@ -1615,12 +1618,18 @@ export function AdminDashboard({
                 />
               )}
 
-              {/* TAB 2: ADS & ADSENSE (MAIN ADMIN ONLY) */}
-              {activeTab === 'ads' && isMainAdmin && (
-                <AdminAdsPanel adConfig={adConfig} onSaveAdConfig={onUpdateAdConfig} />
+              {/* TAB: REVIEWS MANAGEMENT (MAIN ADMIN ONLY) */}
+              {activeTab === 'reviews' && isMainAdmin && (
+                <AdminReviewsPanel
+                  reviews={reviews}
+                  products={products}
+                  onAddReview={onAddAdminReview}
+                  onUpdateReview={onUpdateAdminReview}
+                  onDeleteReview={onDeleteAdminReview}
+                />
               )}
 
-              {/* TAB 3: SUB-ADMIN MANAGEMENT (MAIN ADMIN ONLY · SALTED HASHED PASSWORDS) */}
+              {/* TAB 2: SUB-ADMIN MANAGEMENT (MAIN ADMIN ONLY · SALTED HASHED PASSWORDS) */}
               {activeTab === 'subadmins' && isMainAdmin && (
                 <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
                   <div className="lg:col-span-5">

@@ -82,16 +82,6 @@ export function LegalModal({ docType, settings, onClose }: LegalModalProps) {
                   view your messages, profile details, or order history. Account passwords are
                   protected with cryptographic salted hashing.
                 </p>
-                <h3 className="pt-2 font-serif text-xl text-[#F5F1E8]">
-                  Cookies &amp; Third-Party Advertising (Google AdSense &amp; Adsterra)
-                </h3>
-                <p>
-                  This website may display advertisements served by third-party advertising
-                  partners, including Google AdSense, Adsterra, and other approved ad networks.
-                  These partners may use cookies or similar technologies to serve relevant ads. You
-                  can manage cookie preferences in your browser settings or opt out via Google Ads
-                  Settings.
-                </p>
                 <h3 className="pt-2 font-serif text-xl text-[#F5F1E8]">Contact</h3>
                 <p>
                   For any privacy, account, or data removal requests, contact VYNOIR Concierge at{' '}
@@ -188,8 +178,8 @@ export function LegalModal({ docType, settings, onClose }: LegalModalProps) {
                 </h2>
                 <p>
                   Born in Pakistan for collectors of bold, unforgettable scent architecture, VYNOIR
-                  crafts high-concentration Eau de Parfum built around aged oud, smoked saffron,
-                  ambergris, Madagascar vanilla, and clean white musk.
+                  crafts high-concentration Eau de Parfum blended with fine imported perfume oils
+                  for lasting sophistication.
                 </p>
                 <p>
                   Every creation is macerated for depth and formulated to perform effortlessly

@@ -44,8 +44,8 @@ export function Footer({ settings, adminSession, onOpenAdmin, onOpenLegal }: Foo
               </span>
             </div>
             <p className="mt-4 max-w-sm text-sm leading-relaxed text-[#9D968B]">
-              Best Perfume in Pakistan. Long-lasting luxury Eau de Parfum crafted with fine oud,
-              amber, oriental spices, and clean musk — delivered nationwide with Cash on Delivery.
+              Best Perfume in Pakistan. Long-lasting luxury Eau de Parfum crafted with fine
+              imported perfume oils — delivered nationwide with Cash on Delivery.
             </p>
           </div>
 

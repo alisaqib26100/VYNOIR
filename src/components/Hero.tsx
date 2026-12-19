@@ -77,8 +77,8 @@ export function Hero({ settings, products, onExploreCollection }: HeroProps) {
 
             <p className="mt-6 max-w-xl text-base leading-relaxed text-[#B6AFA3] sm:text-lg">
               Distilled for presence that stays long after you leave the room. Every VYNOIR
-              flacon balances rare Cambodian oud, molten amber, and refined musk for Pakistan’s
-              climate and evenings.
+              flacon is blended at rich Eau de Parfum concentration for Pakistan’s climate and
+              evenings.
             </p>
 
             <div className="mt-9 flex flex-wrap items-center gap-4">

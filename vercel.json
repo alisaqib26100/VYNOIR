@@ -20,9 +20,8 @@
   ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api" },
-    { "source": "/ads.txt", "destination": "/api" },
     {
-      "source": "/((?!api/|assets/|ads\\.txt|favicon\\.ico|favicon-.*\\.png|apple-touch-icon\\.png|logo\\.png|robots\\.txt|sitemap\\.xml).*)",
+      "source": "/((?!api/|assets/|favicon\\.ico|favicon-.*\\.png|apple-touch-icon\\.png|logo\\.png|robots\\.txt|sitemap\\.xml).*)",
       "destination": "/index.html"
     }
   ]

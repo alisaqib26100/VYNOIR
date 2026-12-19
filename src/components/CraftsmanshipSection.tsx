@@ -6,21 +6,21 @@ const OLFACTORY_STAGES = [
     title: 'Opening Impression',
     duration: '0 – 30 Minutes',
     description:
-      'Calabrian bergamot, black cardamom, and wild saffron deliver an immediate, crisp aura without sharp alcohol burn.',
+      'Refined top notes deliver an immediate, balanced aura without any sharp alcohol burn.',
   },
   {
     index: '02.',
     title: 'Heart & Character',
     duration: '30 Minutes – 6 Hours',
     description:
-      'Damask rose, white musk, and velvety leather unfold gradually as body warmth activates our high-oil Eau de Parfum core.',
+      'The signature heart unfolds gradually as body warmth activates our high-oil Eau de Parfum core.',
   },
   {
     index: '03.',
     title: 'Enduring Sillage',
     duration: '6 – 14+ Hours',
     description:
-      'Aged Cambodian oud, golden ambergris, and Madagascar vanilla anchor to skin and formal fabrics well into the following day.',
+      'Deep, long-lasting base accords anchor smoothly to skin and formal fabrics well into the following day.',
   },
 ];
 

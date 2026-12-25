@@ -18,6 +18,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { formatPKR, VYNOIR_LOGO_PATH } from '../data/defaults';
 import { auth, googleProvider } from '../firebase';
 import { CustomerOrderRecord, CustomerProfile } from '../types';
+import { InstallAppCard } from './InstallAppCard';
 
 interface CustomerProfileModalProps {
   isOpen: boolean;
@@ -516,6 +517,11 @@ export function CustomerProfileModal({
                       </span>
                     </button>
                   </form>
+
+                  {/* Install App on Device */}
+                  <div className="border-t border-[#1E1C17] pt-5">
+                    <InstallAppCard onNotify={onNotify} />
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-6">
@@ -575,6 +581,9 @@ export function CustomerProfileModal({
                       </span>
                     )}
                   </button>
+
+                  {/* Install App on Device */}
+                  <InstallAppCard onNotify={onNotify} />
 
                   {/* Saved Delivery Details */}
                   <form

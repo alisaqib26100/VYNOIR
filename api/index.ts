@@ -1732,7 +1732,7 @@ function sanitizeImageTone(
 
 export function isAssetOrApiPath(pathname: string): boolean {
   if (pathname.startsWith('/api/')) return true;
-  return /\.(js|mjs|cjs|ts|tsx|css|map|json|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|eot|xml|txt)$/i.test(
+  return /\.(js|mjs|cjs|ts|tsx|css|map|json|webmanifest|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|eot|xml|txt)$/i.test(
     pathname
   );
 }

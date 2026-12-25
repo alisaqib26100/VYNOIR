@@ -55,6 +55,62 @@
   }
 }
 
+.vynoir-gold-text {
+  background-image: linear-gradient(180deg, #FAF5E9 0%, #E2C587 52%, #B8914A 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.vynoir-gold-hairline {
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(201, 164, 92, 0.55) 50%,
+    transparent 100%
+  );
+}
+
+@keyframes vynoir-slow-drift {
+  0%, 100% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.04) translate3d(0, -6px, 0);
+  }
+}
+
+.vynoir-ambient-drift {
+  animation: vynoir-slow-drift 18s ease-in-out infinite;
+}
+
+@keyframes vynoir-foil-sweep {
+  0% {
+    background-position: 180% 50%;
+  }
+  100% {
+    background-position: -80% 50%;
+  }
+}
+
+.vynoir-foil-shimmer {
+  background-image: linear-gradient(
+    115deg,
+    #B08943 0%,
+    #DFC07F 24%,
+    #FFF8E6 46%,
+    #F3DBA4 52%,
+    #C9A45C 70%,
+    #8E6C32 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: vynoir-foil-sweep 2.1s cubic-bezier(0.22, 1, 0.36, 1) 0.45s both;
+  filter: drop-shadow(0 6px 26px rgba(201, 164, 92, 0.22));
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

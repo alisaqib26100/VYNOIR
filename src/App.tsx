@@ -1309,14 +1309,18 @@ export default function App() {
         <section id="collection" className="mx-auto max-w-7xl px-4 py-20 sm:px-6 lg:px-8 lg:py-28">
           <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
             <div>
-              <p className="text-xs tracking-[0.2em] text-[#C9A45C]">Signature Eau de Parfum</p>
-              <h2 className="mt-2 font-serif text-3xl font-medium text-[#F5F1E8] sm:text-4xl lg:text-5xl">
+              <div className="flex items-center gap-3">
+                <span aria-hidden="true" className="h-px w-8 bg-[#C9A45C]" />
+                <p className="text-xs tracking-[0.2em] text-[#C9A45C]">Signature Eau de Parfum</p>
+              </div>
+              <h2 className="mt-3 font-serif text-3xl font-medium text-[#F5F1E8] sm:text-4xl lg:text-5xl">
                 The VYNOIR Collection
               </h2>
             </div>
             <p className="max-w-md text-sm leading-relaxed text-[#9D968B]">
-              Select any bottle to explore its olfactory profile, or add directly to your bag for
-              seamless Cash on Delivery or UBL Bank Transfer via WhatsApp.
+              Select any bottle to explore its fragrance profile, or add directly to your bag for
+              seamless Cash on Delivery or{' '}
+              {settings.bankName.split('(')[0].trim() || 'Bank'} Transfer via WhatsApp.
             </p>
           </div>
 
@@ -1437,7 +1441,7 @@ export default function App() {
         />
 
         {/* 4. Craftsmanship & Olfactory Architecture Section */}
-        <CraftsmanshipSection />
+        <CraftsmanshipSection settings={settings} />
       </main>
 
       {/* 5. Footer with Legal Policies */}

@@ -1,6 +1,7 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
-import { Check, Pencil, Plus, Star, Trash2, X } from 'lucide-react';
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { BadgeCheck, Camera, Check, Pencil, Plus, Star, Trash2, X } from 'lucide-react';
 import { Product, Review } from '../types';
+import { compressImageFileToDataUrl } from '../utils/compressImage';
 
 interface AdminReviewsPanelProps {
   reviews: Review[];
@@ -21,15 +22,18 @@ export function AdminReviewsPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [author, setAuthor] = useState('');
   const [city, setCity] = useState('');
-  const [role, setRole] = useState('');
   const [productName, setProductName] = useState('');
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState('');
   const [date, setDate] = useState('');
   const [verified, setVerified] = useState(true);
+  const [photoUrl, setPhotoUrl] = useState('');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const productNames = useMemo(
     () => Array.from(new Set(products.map((p) => p.name.trim()).filter(Boolean))),
@@ -52,12 +56,13 @@ export function AdminReviewsPanel({
     setEditingId(null);
     setAuthor('');
     setCity('');
-    setRole('');
     setProductName(productNames[0] || '');
     setRating(5);
     setComment('');
     setDate('');
     setVerified(true);
+    setPhotoUrl('');
+    setPhotoError(null);
   };
 
   const openAddForm = () => {
@@ -69,17 +74,48 @@ export function AdminReviewsPanel({
     setEditingId(review.id);
     setAuthor(review.author);
     setCity(review.city);
-    setRole(review.role || '');
     setProductName(review.productName);
     setRating(review.rating);
     setComment(review.comment);
     setDate(review.date || '');
     setVerified(review.verified !== false);
+    setPhotoUrl(review.photoUrl || '');
+    setPhotoError(null);
     setShowForm(true);
+  };
+
+  const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPhotoError(null);
+    setUploadingPhoto(true);
+    try {
+      const { dataUrl, fileName } = await compressImageFileToDataUrl(file, 1200, 0.82);
+      const res = await fetch('/api/reviews/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataUrl, fileName }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        url?: string;
+        error?: string;
+      };
+      if (!res.ok || !payload.url) {
+        setPhotoError(payload.error || 'Could not upload photo.');
+        return;
+      }
+      setPhotoUrl(payload.url);
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : 'Could not process this image.');
+    } finally {
+      setUploadingPhoto(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (uploadingPhoto) return;
     if (!author.trim() || !city.trim() || !productName.trim() || comment.trim().length < 2) {
       return;
     }
@@ -88,7 +124,7 @@ export function AdminReviewsPanel({
       const payload: Omit<Review, 'id'> = {
         author: author.trim(),
         city: city.trim(),
-        role: role.trim() || 'Verified Customer',
+        role: 'Verified Buyer',
         productName: productName.trim(),
         rating,
         comment: comment.trim(),
@@ -96,6 +132,7 @@ export function AdminReviewsPanel({
           date.trim() ||
           new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
         verified,
+        photoUrl: photoUrl || '',
       };
       const ok = editingId
         ? await onUpdateReview(editingId, payload)
@@ -128,8 +165,8 @@ export function AdminReviewsPanel({
             Customer Reviews ({reviews.length})
           </h3>
           <p className="mt-1 text-xs leading-relaxed text-[#9D968B]">
-            Sirf asli customer reviews aur jo reviews aap yahan se add ya edit karein wahi website
-            par dikhte hain. Koi default ya fake review nahi hai.
+            Real customer reviews aur bottle/unboxing photos yahan se add, edit, ya delete karein.
+            Sab verified reviews par uniform &ldquo;Verified Buyer&rdquo; badge dikhta hai.
             {averageRating ? ` Average Rating: ${averageRating} / 5.` : ''}
           </p>
         </div>
@@ -201,20 +238,6 @@ export function AdminReviewsPanel({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#CFC8BC]">
-                Role / Label (Optional)
-              </label>
-              <input
-                type="text"
-                maxLength={80}
-                value={role}
-                onChange={(e) => setRole(e.target.value)}
-                placeholder="Verified Customer"
-                className="mt-1.5 w-full border border-[#26231D] bg-[#070709] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
-              />
-            </div>
-
-            <div>
               <label className="block text-xs font-medium text-[#CFC8BC]">Perfume Name *</label>
               {productNames.length > 0 ? (
                 <select
@@ -263,7 +286,7 @@ export function AdminReviewsPanel({
               />
             </div>
 
-            <div className="flex items-end pb-2">
+            <div className="flex items-end pb-2 sm:col-span-2">
               <label className="inline-flex items-center gap-2 text-xs text-[#CFC8BC] cursor-pointer">
                 <input
                   type="checkbox"
@@ -271,7 +294,7 @@ export function AdminReviewsPanel({
                   onChange={(e) => setVerified(e.target.checked)}
                   className="h-4 w-4 accent-[#C9A45C]"
                 />
-                <span>Mark as Verified Review</span>
+                <span>Show &ldquo;Verified Buyer&rdquo; Badge</span>
               </label>
             </div>
 
@@ -286,6 +309,62 @@ export function AdminReviewsPanel({
                 placeholder="Write the customer review..."
                 className="mt-1.5 w-full border border-[#26231D] bg-[#070709] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
               />
+            </div>
+
+            {/* Customer Bottle / Unboxing Photo */}
+            <div className="sm:col-span-2 lg:col-span-3">
+              <label className="block text-xs font-medium text-[#CFC8BC]">
+                Customer Photo — Bottle / Unboxing (Optional)
+              </label>
+              <div className="mt-2 flex flex-wrap items-center gap-4">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={(e) => void handlePhotoUpload(e)}
+                  className="hidden"
+                  id="admin-review-photo-input"
+                />
+                <label
+                  htmlFor="admin-review-photo-input"
+                  className={`inline-flex min-h-[40px] items-center gap-2 border border-[#2C2820] bg-[#070709] px-4 py-2 text-xs font-medium text-[#E2C587] transition-colors hover:border-[#C9A45C] cursor-pointer ${
+                    uploadingPhoto ? 'pointer-events-none opacity-60' : ''
+                  }`}
+                >
+                  <Camera className="h-4 w-4" />
+                  <span>
+                    {uploadingPhoto
+                      ? 'Uploading...'
+                      : photoUrl
+                        ? 'Change Photo'
+                        : 'Upload Photo'}
+                  </span>
+                </label>
+
+                {photoUrl && (
+                  <div className="flex items-center gap-3">
+                    <img
+                      src={photoUrl}
+                      alt="Review photo preview"
+                      referrerPolicy="no-referrer"
+                      className="h-14 w-14 border border-[#2C2820] object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setPhotoUrl('')}
+                      className="inline-flex items-center gap-1 text-xs text-[#9D968B] hover:text-rose-300 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Remove Photo</span>
+                    </button>
+                  </div>
+                )}
+
+                <span className="text-[11px] text-[#7D776D]">
+                  Saved permanently to Vercel Blob Storage
+                </span>
+              </div>
+              {photoError && <p className="mt-2 text-xs text-rose-300">{photoError}</p>}
             </div>
           </div>
 
@@ -303,11 +382,19 @@ export function AdminReviewsPanel({
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || uploadingPhoto}
               className="inline-flex min-h-[40px] items-center gap-2 bg-[#C9A45C] px-5 py-2 text-xs font-semibold tracking-wider text-[#060607] hover:bg-[#E2C587] disabled:opacity-60 cursor-pointer"
             >
               <Check className="h-3.5 w-3.5" />
-              <span>{saving ? 'Saving...' : editingId ? 'Save Changes' : 'Publish Review'}</span>
+              <span>
+                {uploadingPhoto
+                  ? 'Uploading...'
+                  : saving
+                    ? 'Saving...'
+                    : editingId
+                      ? 'Save Changes'
+                      : 'Publish Review'}
+              </span>
             </button>
           </div>
         </form>
@@ -319,8 +406,8 @@ export function AdminReviewsPanel({
           <Star className="mx-auto h-7 w-7 text-[#4A4438]" />
           <p className="mt-3 font-serif text-xl text-[#F5F1E8]">No Reviews Yet</p>
           <p className="mt-1 text-xs text-[#9D968B]">
-            Jab real customers review submit karein ge ya aap "Add Review" se add karein ge to yahan
-            nazar aayenge.
+            Jab real customers review submit karein ge ya aap &ldquo;Add Review&rdquo; se add karein
+            ge to yahan nazar aayenge.
           </p>
         </div>
       ) : (
@@ -355,19 +442,41 @@ export function AdminReviewsPanel({
                     <span className="text-[11px] text-[#7D776D] tabular-nums">{review.date}</span>
                   </div>
 
+                  {review.photoUrl && (
+                    <div className="mt-3 aspect-[4/3] w-36 overflow-hidden border border-[#24211B] bg-[#070709]">
+                      <img
+                        src={review.photoUrl}
+                        alt={`${review.productName} review by ${review.author}`}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                  )}
+
                   <p className="mt-3 text-sm leading-relaxed text-[#D8D2C7]">
                     “{review.comment}”
                   </p>
                 </div>
 
                 <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#1C1A16] pt-4">
-                  <div>
-                    <p className="font-serif text-base font-medium text-[#F5F1E8]">
+                  <div className="min-w-0">
+                    <p className="font-serif text-base font-medium text-[#F5F1E8] break-words">
                       {review.author}
                     </p>
-                    <p className="text-[11px] text-[#9D968B]">
-                      {review.role} · {review.city}
-                    </p>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-[#9D968B]">
+                      <span>{review.city}</span>
+                      {review.verified !== false && (
+                        <>
+                          <span aria-hidden="true" className="text-[#4A4438]">
+                            ·
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[#C9A45C]">
+                            <BadgeCheck className="h-3 w-3 shrink-0" />
+                            <span>Verified Buyer</span>
+                          </span>
+                        </>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-2">

@@ -65,6 +65,7 @@ export interface ReviewRecord {
   comment: string;
   date: string;
   verified: boolean;
+  photoUrl?: string;
 }
 
 export interface SubAdminPermissionsRecord {
@@ -535,6 +536,48 @@ async function deleteProductBlobIfUnused(imageUrl: string | undefined): Promise<
     return true;
   } catch (err) {
     handleBlobError(err, token, 'image delete');
+    return false;
+  }
+}
+
+function isDeletableReviewBlobUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    if (!parsed.hostname.toLowerCase().endsWith('.blob.vercel-storage.com')) return false;
+    if (!parsed.pathname.startsWith('/reviews/')) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidReviewPhotoUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > 700_000) return undefined;
+  if (/^https:\/\//i.test(trimmed)) return trimmed;
+  if (/^\/(api\/|uploads\/|assets\/)/i.test(trimmed)) return trimmed;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+async function deleteReviewBlobIfUnused(photoUrl: string | undefined): Promise<boolean> {
+  if (!photoUrl || !isDeletableReviewBlobUrl(photoUrl)) return false;
+  const token = getBlobToken();
+  if (!token) return false;
+  const stillReferenced = storeDb.reviews.some((r) => r.photoUrl === photoUrl);
+  if (stillReferenced) return false;
+  try {
+    await del(photoUrl, { token });
+    return true;
+  } catch (err) {
+    handleBlobError(err, token, 'review photo delete');
     return false;
   }
 }
@@ -1536,6 +1579,22 @@ function sanitizeProductBlobPath(
   return `products/${safeId}-${Date.now()}-${safeFileName}`;
 }
 
+function sanitizeReviewBlobPath(
+  fileName: string,
+  mime: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+): string {
+  const ext = extensionForImageMime(mime);
+  const baseRaw = path.basename(fileName || `review.${ext}`);
+  const stem = baseRaw
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  const safeFileName = `${stem || 'review'}.${ext}`;
+  const suffix = crypto.randomBytes(3).toString('hex');
+  return `reviews/${Date.now()}-${suffix}-${safeFileName}`;
+}
+
 async function persistUploadedDataUrl(
   imageValue: string,
   options?: { productId?: string; fileName?: string; maxBytes?: number }
@@ -2532,6 +2591,85 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     res.status(201).json({ message: newMsg, messages: existing.messages });
   });
 
+  // Public Customer Review Photo Upload (Rate-Limited, Vercel Blob Storage)
+  app.post('/api/reviews/upload', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`review-upload:${ip}`, 12, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many photo uploads. Please try again later.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
+    const fileName = typeof body.fileName === 'string' ? body.fileName.trim() : 'review.webp';
+
+    const match = dataUrl.match(
+      /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/i
+    );
+    if (!match) {
+      res.status(400).json({ error: 'Only PNG, JPG, WebP, or GIF images are allowed.' });
+      return;
+    }
+
+    const mime = normalizeImageMime(match[1]);
+    const base64Data = match[2];
+    if (!mime || !base64Data) {
+      res.status(400).json({ error: 'Unsupported image format.' });
+      return;
+    }
+
+    const rawBuffer = Buffer.from(base64Data, 'base64');
+    if (rawBuffer.length === 0 || rawBuffer.length > 3 * 1024 * 1024) {
+      res.status(400).json({ error: 'Review photo must be smaller than 3 MB.' });
+      return;
+    }
+
+    const blobToken = getBlobToken();
+    const pathname = sanitizeReviewBlobPath(fileName, mime);
+
+    if (blobToken) {
+      try {
+        const blob = await put(pathname, rawBuffer, {
+          access: 'public',
+          addRandomSuffix: false,
+          contentType: mime,
+          token: blobToken,
+        });
+        res.status(201).json({
+          url: blob.url,
+          pathname: blob.pathname,
+          storage: 'blob',
+        });
+        return;
+      } catch (err) {
+        const authFailed = handleBlobError(err, blobToken, 'review photo upload');
+        if (!authFailed) {
+          res.status(502).json({
+            error: 'Could not upload review photo right now. Please try again.',
+          });
+          return;
+        }
+      }
+    }
+
+    try {
+      const fallbackUrl = await persistUploadedDataUrl(dataUrl, {
+        productId: 'review',
+        fileName,
+        maxBytes: 650_000,
+      });
+      res.status(201).json({
+        url: fallbackUrl,
+        pathname,
+        storage: getStorageMode(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Could not store review photo.',
+      });
+    }
+  });
+
   // Public Customer Review Submission (No Google Account Needed)
   app.post('/api/reviews', async (req, res) => {
     const ip = getClientIp(req);
@@ -2546,11 +2684,12 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     const role =
       typeof body.role === 'string' && body.role.trim()
         ? body.role.trim().slice(0, 80)
-        : 'Verified Customer';
+        : 'Verified Buyer';
     const productName =
       typeof body.productName === 'string' ? body.productName.trim().slice(0, 120) : '';
     const comment = typeof body.comment === 'string' ? body.comment.trim().slice(0, 1000) : '';
     const rating = Math.round(Number(body.rating));
+    const photoUrl = isValidReviewPhotoUrl(body.photoUrl);
 
     if (!author || !city || !productName || comment.length < 2) {
       res.status(400).json({ error: 'Please complete all required review fields.' });
@@ -2578,6 +2717,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       comment,
       date: monthYear,
       verified: true,
+      ...(photoUrl ? { photoUrl } : {}),
     };
 
     storeDb.reviews = [newReview, ...storeDb.reviews].slice(0, 100);
@@ -2599,13 +2739,14 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     const role =
       typeof body.role === 'string' && body.role.trim()
         ? body.role.trim().slice(0, 80)
-        : 'Verified Customer';
+        : 'Verified Buyer';
     const productName =
       typeof body.productName === 'string' ? body.productName.trim().slice(0, 120) : '';
     const comment = typeof body.comment === 'string' ? body.comment.trim().slice(0, 1000) : '';
     const rating = Math.round(Number(body.rating));
     const dateInput = typeof body.date === 'string' ? body.date.trim().slice(0, 40) : '';
     const verified = typeof body.verified === 'boolean' ? body.verified : true;
+    const photoUrl = isValidReviewPhotoUrl(body.photoUrl);
 
     if (!author || !city || !productName || comment.length < 2) {
       res.status(400).json({ error: 'Please complete all required review fields.' });
@@ -2635,6 +2776,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       comment,
       date: monthYear,
       verified,
+      ...(photoUrl ? { photoUrl } : {}),
     };
 
     storeDb.reviews = [newReview, ...storeDb.reviews].slice(0, 100);
@@ -2660,7 +2802,7 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     const role =
       typeof body.role === 'string' && body.role.trim()
         ? body.role.trim().slice(0, 80)
-        : existing.role || 'Verified Customer';
+        : existing.role || 'Verified Buyer';
     const productName =
       typeof body.productName === 'string'
         ? body.productName.trim().slice(0, 120)
@@ -2673,6 +2815,8 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
         ? body.date.trim().slice(0, 40)
         : existing.date;
     const verified = typeof body.verified === 'boolean' ? body.verified : existing.verified;
+    const nextPhotoUrl =
+      'photoUrl' in body ? isValidReviewPhotoUrl(body.photoUrl) : existing.photoUrl;
 
     if (!author || !city || !productName || comment.length < 2) {
       res.status(400).json({ error: 'Please complete all required review fields.' });
@@ -2693,10 +2837,18 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
       comment,
       date,
       verified,
+      photoUrl: nextPhotoUrl,
     };
+    if (!nextPhotoUrl) {
+      delete updated.photoUrl;
+    }
 
+    const oldPhotoUrl = existing.photoUrl;
     storeDb.reviews[idx] = updated;
     await persistStoreDb(true);
+    if (oldPhotoUrl && oldPhotoUrl !== nextPhotoUrl) {
+      await deleteReviewBlobIfUnused(oldPhotoUrl);
+    }
     res.json({ review: updated, reviews: storeDb.reviews, version: storeDb.storeVersion });
   });
 
@@ -2704,14 +2856,17 @@ export function createVynoirApiApp(modeLabel?: string): express.Express {
     const id = String(req.params.id || '').trim();
     await ensureStoreLoaded(true);
 
-    const beforeLen = storeDb.reviews.length;
-    storeDb.reviews = storeDb.reviews.filter((r) => r.id !== id);
-    if (storeDb.reviews.length === beforeLen) {
+    const target = storeDb.reviews.find((r) => r.id === id);
+    if (!target) {
       res.status(404).json({ error: 'Review not found.' });
       return;
     }
 
+    storeDb.reviews = storeDb.reviews.filter((r) => r.id !== id);
     await persistStoreDb(true);
+    if (target.photoUrl) {
+      await deleteReviewBlobIfUnused(target.photoUrl);
+    }
     res.json({ ok: true, reviews: storeDb.reviews, version: storeDb.storeVersion });
   });
 

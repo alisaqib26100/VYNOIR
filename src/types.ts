@@ -84,6 +84,7 @@ export interface Review {
   comment: string;
   date: string;
   verified: boolean;
+  photoUrl?: string;
   authorUid?: string;
 }
 

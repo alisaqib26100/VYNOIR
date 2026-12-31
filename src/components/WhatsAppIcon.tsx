@@ -38,10 +38,10 @@ export function FloatingWhatsAppButton({ settings }: FloatingWhatsAppButtonProps
       onClick={() => trackAnalyticsEvent('whatsapp_click', { label: 'Floating WhatsApp Button' })}
       aria-label={`Chat on WhatsApp at ${displayPhone}`}
       title={`WhatsApp: ${displayPhone}`}
-      className="group fixed right-4 bottom-20 z-30 inline-flex h-12 w-12 items-center justify-center rounded-full border border-[#25D366]/60 bg-[#128C43] text-white shadow-[0_10px_30px_rgba(0,0,0,0.65)] transition-transform duration-200 hover:scale-105 hover:bg-[#19A351] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C9A45C] sm:right-5 sm:h-13 sm:w-13"
+      className="group fixed right-3 bottom-[4.5rem] z-30 inline-flex h-11 w-11 items-center justify-center rounded-full border border-[#25D366]/60 bg-[#128C43]/95 text-white shadow-[0_8px_24px_rgba(0,0,0,0.6)] transition-transform duration-200 hover:scale-105 hover:bg-[#19A351] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C9A45C] sm:right-5 sm:bottom-20 sm:h-12 sm:w-12"
     >
-      <WhatsAppIcon className="h-6 w-6" />
-      <span className="pointer-events-none absolute right-16 hidden whitespace-nowrap border border-[#26231D] bg-[#0B0B0E]/95 px-3 py-1.5 text-xs font-medium text-[#F5F1E8] opacity-0 shadow-xl transition-opacity duration-150 group-hover:opacity-100 sm:block">
+      <WhatsAppIcon className="h-5 w-5 sm:h-6 sm:w-6" />
+      <span className="pointer-events-none absolute right-14 hidden whitespace-nowrap border border-[#26231D] bg-[#0B0B0E]/95 px-3 py-1.5 text-xs font-medium text-[#F5F1E8] opacity-0 shadow-xl transition-opacity duration-150 group-hover:opacity-100 sm:block">
         WhatsApp · {displayPhone}
       </span>
     </a>

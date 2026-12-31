@@ -1445,10 +1445,7 @@ export default function App() {
       </main>
 
       {/* 5. Footer with Legal Policies */}
-      <Footer
-        settings={settings}
-        onOpenLegal={(doc) => setActiveLegalDoc(doc)}
-      />
+      <Footer settings={settings} />
 
       {/* Product Detail Modal */}
       <ProductDetailModal

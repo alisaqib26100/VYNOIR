@@ -282,7 +282,7 @@ const DEFAULT_SETTINGS: StoreSettingsRecord = {
   walletName: '',
   walletNumber: '',
   instagramHandle: 'vynoir.perfume',
-  email: 'concierge@vynoir.store',
+  email: 'info@vynoir.store',
   city: 'Lahore · Karachi · Islamabad',
   cityDeliveryCharges: DEFAULT_CITY_DELIVERY_CHARGES.map((c) => ({ ...c })),
   defaultDeliveryCharge: 250,

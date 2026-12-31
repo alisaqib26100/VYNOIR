@@ -26,6 +26,47 @@ async function startServer() {
   const app = createVynoirApiApp(isProd ? 'production' : 'development');
 
   // =========================================================================
+  // CRAWLABLE STATIC HTML PAGES (Contact & Store Policies)
+  // Served directly without JS so search engines can verify business details.
+  // =========================================================================
+  const STATIC_PAGE_ROUTES: Record<string, string> = {
+    '/contact': 'contact.html',
+    '/pages/contact': 'contact.html',
+    '/policies/contact-information': 'contact.html',
+    '/privacy-policy': 'privacy-policy.html',
+    '/policies/privacy-policy': 'privacy-policy.html',
+    '/terms': 'terms-of-service.html',
+    '/policies/terms-of-service': 'terms-of-service.html',
+    '/shipping-policy': 'shipping-policy.html',
+    '/policies/shipping-policy': 'shipping-policy.html',
+  };
+
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      next();
+      return;
+    }
+    const normalizedPath = req.path.length > 1 ? req.path.replace(/\/+$/, '') : req.path;
+    const htmlFile = STATIC_PAGE_ROUTES[normalizedPath];
+    if (!htmlFile) {
+      next();
+      return;
+    }
+    const candidatePath = path.resolve(__dirname, isProd ? 'dist' : 'public', htmlFile);
+    if (!fs.existsSync(candidatePath)) {
+      next();
+      return;
+    }
+    res
+      .status(200)
+      .set({
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'public, max-age=300',
+      })
+      .sendFile(candidatePath);
+  });
+
+  // =========================================================================
   // VITE DEV MIDDLEWARE OR PRODUCTION STATIC BUNDLE
   // =========================================================================
 

@@ -2149,7 +2149,7 @@ export function AdminDashboard({
                           maxLength={120}
                           value={emailInput}
                           onChange={(e) => setEmailInput(e.target.value)}
-                          placeholder="concierge@vynoir.store"
+                          placeholder="info@vynoir.store"
                           className="mt-1.5 w-full border border-[#26231D] bg-[#08080A] px-3.5 py-2.5 text-sm text-[#F5F1E8] placeholder:text-[#6D685F] focus:border-[#C9A45C] focus:outline-none"
                         />
                       </div>

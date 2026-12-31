@@ -7,15 +7,13 @@ import {
   VYNOIR_LOGO_PATH,
 } from '../data/defaults';
 import { StoreSettings } from '../types';
-import { LegalDocType } from './LegalModal';
 import { WhatsAppIcon } from './WhatsAppIcon';
 
 interface FooterProps {
   settings: StoreSettings;
-  onOpenLegal: (doc: Exclude<LegalDocType, null>) => void;
 }
 
-export function Footer({ settings, onOpenLegal }: FooterProps) {
+export function Footer({ settings }: FooterProps) {
   const cleanPhone = toWhatsAppDigits(settings.whatsappNumber);
   const displayPhone = formatPakistanPhone(settings.whatsappNumber);
   const whatsappUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(
@@ -125,24 +123,40 @@ export function Footer({ settings, onOpenLegal }: FooterProps) {
             © {new Date().getFullYear()} VYNOIR Perfume Pakistan. All rights reserved.
           </p>
 
-          <div className="flex flex-wrap items-center gap-4">
-            <button
-              type="button"
-              onClick={() => onOpenLegal('privacy')}
-              className="min-h-[36px] text-xs text-[#7D776D] transition-colors hover:text-[#C9A45C] cursor-pointer"
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
+            <a
+              href="/policies/contact-information"
+              className="inline-flex min-h-[36px] items-center text-xs text-[#7D776D] transition-colors hover:text-[#C9A45C]"
             >
-              Privacy Policy
-            </button>
+              Contact
+            </a>
             <span aria-hidden="true" className="text-[#2D2A24]">
               ·
             </span>
-            <button
-              type="button"
-              onClick={() => onOpenLegal('terms')}
-              className="min-h-[36px] text-xs text-[#7D776D] transition-colors hover:text-[#C9A45C] cursor-pointer"
+            <a
+              href="/policies/shipping-policy"
+              className="inline-flex min-h-[36px] items-center text-xs text-[#7D776D] transition-colors hover:text-[#C9A45C]"
+            >
+              Shipping Policy
+            </a>
+            <span aria-hidden="true" className="text-[#2D2A24]">
+              ·
+            </span>
+            <a
+              href="/policies/privacy-policy"
+              className="inline-flex min-h-[36px] items-center text-xs text-[#7D776D] transition-colors hover:text-[#C9A45C]"
+            >
+              Privacy Policy
+            </a>
+            <span aria-hidden="true" className="text-[#2D2A24]">
+              ·
+            </span>
+            <a
+              href="/policies/terms-of-service"
+              className="inline-flex min-h-[36px] items-center text-xs text-[#7D776D] transition-colors hover:text-[#C9A45C]"
             >
               Terms
-            </button>
+            </a>
           </div>
         </div>
       </div>

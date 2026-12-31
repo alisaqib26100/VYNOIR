@@ -29,7 +29,9 @@ export function ProductImage({
     setFailed(false);
   }, [src]);
 
-  const isDefaultBottle = src === VYNOIR_BOTTLE_PATH;
+  const isLegacyBottle = src === '/assets/aistudio/IMG-20261107-WA0001_dadc5239.jpg';
+  const resolvedSrc = isLegacyBottle ? VYNOIR_BOTTLE_PATH : src;
+  const isDefaultBottle = resolvedSrc === VYNOIR_BOTTLE_PATH;
   const toneClass = isDefaultBottle ? TONE_FILTER_CLASSES[tone] || '' : '';
 
   if (!src || failed) {
@@ -53,7 +55,7 @@ export function ProductImage({
 
   return (
     <img
-      src={src}
+      src={resolvedSrc}
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}

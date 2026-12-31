@@ -1,10 +1,10 @@
+import vynoirBottleImg from '../assets/images/vynoir-bottle.jpg';
+import vynoirLogoImg from '../assets/images/vynoir-logo.png';
 import { Product, Review, StoreSettings } from '../types';
 
-export const VYNOIR_LOGO_PATH =
-  '/assets/aistudio/file_00000000ebb0820b9da50255d5ca4bd5_793be1fa.png';
+export const VYNOIR_LOGO_PATH = vynoirLogoImg;
 
-export const VYNOIR_BOTTLE_PATH =
-  '/assets/aistudio/IMG-20261107-WA0001_dadc5239.jpg';
+export const VYNOIR_BOTTLE_PATH = vynoirBottleImg;
 
 export const STORAGE_KEYS = {
   PRODUCTS: 'vynoir_products_v1',
@@ -38,7 +38,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   walletName: '',
   walletNumber: '',
   instagramHandle: 'vynoir.perfume',
-  email: 'concierge@vynoir.store',
+  email: 'info@vynoir.store',
   city: 'Lahore · Karachi · Islamabad',
   cityDeliveryCharges: DEFAULT_CITY_DELIVERY_CHARGES,
   defaultDeliveryCharge: 250,

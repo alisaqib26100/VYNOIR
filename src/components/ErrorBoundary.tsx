@@ -1,7 +1,8 @@
 import { Component, ErrorInfo, ReactNode } from 'react';
 
-const VYNOIR_LOGO_PATH =
-  '/assets/aistudio/file_00000000ebb0820b9da50255d5ca4bd5_793be1fa.png';
+import vynoirLogoImg from '../assets/images/vynoir-logo.png';
+
+const VYNOIR_LOGO_PATH = vynoirLogoImg;
 
 interface Props {
   children: ReactNode;

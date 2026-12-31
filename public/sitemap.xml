@@ -4,4 +4,24 @@
     <loc>https://vynoir.store/</loc>
     <priority>1.0</priority>
   </url>
+  <url>
+    <loc>https://vynoir.store/policies/contact-information</loc>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://vynoir.store/pages/contact</loc>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://vynoir.store/policies/shipping-policy</loc>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://vynoir.store/policies/privacy-policy</loc>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://vynoir.store/policies/terms-of-service</loc>
+    <priority>0.5</priority>
+  </url>
 </urlset>
